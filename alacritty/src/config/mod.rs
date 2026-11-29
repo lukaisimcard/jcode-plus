@@ -409,7 +409,9 @@ fn installed_config_named(name: &str, suffix: &str) -> Option<PathBuf> {
 #[cfg(windows)]
 fn installed_config_named(name: &str, suffix: &str) -> Option<PathBuf> {
     let file_name = format!("{name}.{suffix}");
-    dirs::config_dir().map(|path| path.join(name).join(file_name)).filter(|new| new.exists())
+    crate::config::jcode::studio_config_dir()
+        .map(|path| path.join(&file_name))
+        .filter(|local| local.exists())
 }
 
 #[cfg(test)]

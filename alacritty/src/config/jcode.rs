@@ -19,8 +19,24 @@ pub const SHELL_ONLY_ENV: &str = "JCODE_PLUS_SHELL_ONLY";
 /// Config directory and file stems checked for jcode+.
 pub const CONFIG_NAMES: [&str; 2] = ["jcode+", "jcode-plus"];
 
+/// Resolve the portable `jcode+` root directory (project root when running from `target/`,
+/// otherwise the directory containing the executable).
+pub fn studio_root_dir() -> Option<PathBuf> {
+    let exe = env::current_exe().ok()?;
+    let exe_dir = exe.parent()?;
+    for ancestor in exe_dir.ancestors().take(4) {
+        if ancestor.join("Cargo.toml").is_file() && ancestor.join("alacritty").is_dir() {
+            return Some(ancestor.to_path_buf());
+        }
+    }
+    Some(exe_dir.to_path_buf())
+}
+
 /// Primary config directory for jcode+ studio & settings files.
 pub fn studio_config_dir() -> Option<PathBuf> {
+    if let Some(root) = studio_root_dir() {
+        return Some(root.join(".jcode-plus"));
+    }
     #[cfg(windows)]
     {
         dirs::config_dir().map(|p| p.join("jcode+"))
@@ -52,10 +68,32 @@ pub fn child_env(window_id: u32) -> Vec<(String, String)> {
     ]
 }
 
-/// Default program when no shell is configured: `jcode` if available, otherwise the OS shell.
+/// Default program when no shell is configured: local `jcode` inside `jcode+` first,
+/// then `PATH`, otherwise the OS shell.
 pub fn default_program() -> Option<Program> {
     if env::var(SHELL_ONLY_ENV).is_ok_and(|v| v == "1") {
         return None;
+    }
+
+    let bin_name = if cfg!(windows) { "jcode.exe" } else { JCODE_PROGRAM };
+    if let Ok(exe) = env::current_exe()
+        && let Some(exe_dir) = exe.parent()
+    {
+        let sibling = exe_dir.join(bin_name);
+        if is_executable(&sibling) {
+            return Some(Program::Just(sibling.to_string_lossy().into_owned()));
+        }
+    }
+    if let Some(root) = studio_root_dir() {
+        for candidate in [
+            root.join("bin").join(bin_name),
+            root.join("target").join("release").join(bin_name),
+            root.join(bin_name),
+        ] {
+            if is_executable(&candidate) {
+                return Some(Program::Just(candidate.to_string_lossy().into_owned()));
+            }
+        }
     }
 
     let path = env::var_os("PATH")?;
