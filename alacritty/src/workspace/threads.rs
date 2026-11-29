@@ -16,7 +16,7 @@ use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use winit::event_loop::EventLoopProxy;
@@ -134,6 +134,12 @@ struct State {
     wake: Option<EventProxy>,
     /// Pane -> thread id for panes opened via `open_thread`.
     pane_threads: HashMap<PaneId, String>,
+    /// Terminal panes already considered for new-thread matching.
+    known_panes: HashSet<PaneId>,
+    /// Fresh panes waiting for their new jcode session to appear: (first seen ms, cwd key).
+    pending_new: HashMap<PaneId, (u64, Option<String>)>,
+    /// Generation at the last new-thread matching attempt.
+    matched_gen: u64,
     /// Overrides the sessions dir (tests).
     home_override: Option<PathBuf>,
     /// Disable LLM summaries (tests).
@@ -995,6 +1001,44 @@ fn strip_html(s: &str) -> String {
 // Workspace integration
 // ---------------------------------------------------------------------------------------------
 
+/// Link pending new panes to threads created after they appeared (same folder when known).
+fn match_new_threads(st: &mut State) {
+    let taken: HashSet<String> = st.pane_threads.values().cloned().collect();
+    let mut pending: Vec<(PaneId, u64, Option<String>)> =
+        st.pending_new.iter().map(|(p, (t, c))| (*p, *t, c.clone())).collect();
+    pending.sort_by_key(|p| p.1);
+    let mut used = taken;
+    for (pane, seen_ms, cwd) in pending {
+        let best = st
+            .threads
+            .iter()
+            .filter(|t| !used.contains(&t.id))
+            .filter_map(|t| Some((t, created_ms(&t.id)?)))
+            .filter(|(_, c)| *c + 5_000 >= seen_ms && *c <= seen_ms + 30 * 60_000)
+            .filter(|(t, _)| match (&cwd, &t.working_dir) {
+                (Some(c), Some(w)) => projects::path_key(w) == *c,
+                _ => true,
+            })
+            .min_by_key(|(_, c)| *c)
+            .map(|(t, _)| t.id.clone());
+        if let Some(id) = best {
+            used.insert(id.clone());
+            st.pending_new.remove(&pane);
+            st.pane_threads.insert(pane, id);
+        } else if SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .is_ok_and(|d| d.as_millis() as u64 > seen_ms + 30 * 60_000)
+        {
+            st.pending_new.remove(&pane);
+        }
+    }
+}
+
+/// Session ids look like `session_<name>_<unix ms>_<hash>`.
+fn created_ms(id: &str) -> Option<u64> {
+    id.split('_').find(|p| p.len() >= 12 && p.bytes().all(|b| b.is_ascii_digit()))?.parse().ok()
+}
+
 impl Workspace {
     fn thread_wake_proxy(&self) -> Option<EventProxy> {
         self.panes.values().find_map(|p| match &p.kind {
@@ -1078,6 +1122,32 @@ impl Workspace {
         if st.wake.is_none() {
             st.wake = self.thread_wake_proxy();
         }
+        // New terminal panes (not resumed): remember when they appeared so the jcode session
+        // they create can be linked to them once the scanner sees it.
+        if st.known_panes.len() != self.panes.len() || self.panes.keys().any(|p| !st.known_panes.contains(p)) {
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+            let cwd = self.spawn_defaults.cwd.as_deref().map(projects::path_key);
+            let panes: Vec<(PaneId, bool)> = self.panes.iter().map(|(id, p)| (*id, p.is_terminal())).collect();
+            st.known_panes.retain(|p| panes.iter().any(|(id, _)| id == p));
+            st.pending_new.retain(|p, _| panes.iter().any(|(id, _)| id == p));
+            st.pane_threads.retain(|p, _| panes.iter().any(|(id, _)| id == p));
+            for (id, is_term) in panes {
+                if st.known_panes.insert(id) && is_term && !st.pane_threads.contains_key(&id) {
+                    st.pending_new.insert(id, (now, cwd.clone()));
+                }
+            }
+        }
+        let gen_now = generation();
+        if !st.pending_new.is_empty() {
+            // Keep the scanner ticking (5s staleness) while new panes wait for their session.
+            drop(st);
+            let _ = index();
+            st = state();
+        }
+        if !st.pending_new.is_empty() && st.matched_gen != gen_now {
+            st.matched_gen = gen_now;
+            match_new_threads(&mut st);
+        }
         if st.pane_threads.is_empty() {
             return;
         }
@@ -1153,6 +1223,12 @@ mod tests {
     fn clean_title_normalizes_llm_reply() {
         assert_eq!(clean_title("\"Fix ConPTY Image Passthrough.\"\nextra", 7, 48), "Fix ConPTY Image Passthrough");
         assert_eq!(clean_title("Title: A \u{2014} B", 7, 48), "A - B");
+    }
+
+    #[test]
+    fn created_ms_parses_session_ids() {
+        assert_eq!(created_ms("session_dolphin_1795991511211_4a3f936a8dd86ee0"), Some(1795991511211));
+        assert_eq!(created_ms("weird"), None);
     }
 
     #[test]
