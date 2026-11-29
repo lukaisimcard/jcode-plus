@@ -49,3 +49,13 @@ powershell -ExecutionPolicy Bypass -File scripts\kitty-placeholder-test.ps1
 
 The log line `Using conpty.dll for pseudoconsole` confirms the bundled ConPTY is
 active.
+
+## Release build (jcode+)
+
+Builds an optimized `jcode-plus.exe` and always bundles the ConPTY next to it, then
+verifies all three files are present:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build-release.ps1            # GNU toolchain (default)
+powershell -ExecutionPolicy Bypass -File scripts\build-release.ps1 -Out dist   # also copy to dist\
+```
