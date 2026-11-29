@@ -79,6 +79,58 @@ const SHORTENER: char = '…';
 /// Color which is used to highlight damaged rects when debugging.
 const DAMAGE_RECT_COLOR: Rgb = Rgb::new(255, 0, 255);
 
+/// Solid rectangle drawn by the workspace overlay, in window pixels (top-left origin).
+#[derive(Clone, Debug)]
+pub struct OverlayRect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub color: Rgb,
+    pub alpha: f32,
+}
+
+/// Single line of text drawn by the workspace overlay, top-left corner in window pixels.
+#[derive(Clone, Debug)]
+pub struct OverlayTextLine {
+    pub x: f32,
+    pub y: f32,
+    pub text: String,
+    pub fg: Rgb,
+    pub bg: Rgb,
+}
+
+/// Workspace chrome (tab bar, split dividers, info tables) drawn above all terminal content.
+#[derive(Clone, Debug, Default)]
+pub struct WorkspaceRenderOverlay {
+    pub rects: Vec<OverlayRect>,
+    pub text: Vec<OverlayTextLine>,
+}
+
+impl WorkspaceRenderOverlay {
+    pub fn is_empty(&self) -> bool {
+        self.rects.is_empty() && self.text.is_empty()
+    }
+}
+
+/// Placement of a terminal pane inside the window.
+///
+/// `x`/`y` is the top-left corner in window pixels, `size_info` describes the pane itself
+/// (its `width`/`height` are the pane's pixel size).
+#[derive(Clone, Debug)]
+pub struct PaneViewport {
+    pub x: f32,
+    pub y: f32,
+    pub size_info: SizeInfo,
+    pub focused: bool,
+}
+
+/// Terminal pane queued for drawing with [`Display::draw_panes`].
+pub struct PaneDraw<'a, T> {
+    pub terminal: MutexGuard<'a, Term<T>>,
+    pub viewport: PaneViewport,
+}
+
 #[derive(Debug)]
 pub enum Error {
     /// Error with window management.
@@ -397,6 +449,9 @@ pub struct Display {
 
     glyph_cache: GlyphCache,
     meter: Meter,
+
+    /// Workspace chrome drawn above the terminal content.
+    workspace_overlay: WorkspaceRenderOverlay,
 }
 
 impl Display {
@@ -539,6 +594,7 @@ impl Display {
             cursor_hidden: Default::default(),
             meter: Default::default(),
             ime: Default::default(),
+            workspace_overlay: Default::default(),
         })
     }
 
@@ -800,6 +856,9 @@ impl Display {
         let vi_mode = terminal.mode().contains(TermMode::VI);
         let vi_cursor_point = if vi_mode { Some(terminal.vi_mode_cursor.point) } else { None };
 
+        // Collect inline images.
+        let graphics = terminal.renderable_graphics();
+
         // Add damage from the terminal.
         match terminal.damage() {
             TermDamage::Full => self.damage_tracker.frame().mark_fully_damaged(),
@@ -821,7 +880,9 @@ impl Display {
 
         let requires_full_damage = self.visual_bell.intensity() != 0.
             || self.hint_state.active()
-            || search_state.regex().is_some();
+            || search_state.regex().is_some()
+            || !graphics.placements.is_empty()
+            || !self.workspace_overlay.is_empty();
         if requires_full_damage {
             self.damage_tracker.frame().mark_fully_damaged();
             self.damage_tracker.next_frame().mark_fully_damaged();
@@ -837,6 +898,10 @@ impl Display {
 
         self.renderer.clear(background_color, config.window_opacity());
         let mut lines = RenderLines::new();
+
+        // Upload images and draw the ones placed below the text.
+        self.renderer.sync_images(&graphics.images);
+        self.renderer.draw_images(&size_info, &graphics.placements, true);
 
         // Optimize loop hint comparator.
         let has_highlighted_hint =
@@ -877,6 +942,9 @@ impl Display {
             });
             self.renderer.draw_cells(&size_info, glyph_cache, cells);
         }
+
+        // Draw images placed above the text.
+        self.renderer.draw_images(&size_info, &graphics.placements, false);
 
         let mut rects = lines.rects(&metrics, &size_info);
 
@@ -980,14 +1048,17 @@ impl Display {
             let message_bar_rect =
                 RenderRect::new(x as f32, y, width as f32, height as f32, bg, 1.);
 
-            // Push message_bar in the end, so it'll be above all other content.
-            rects.push(message_bar_rect);
-
             // Always damage message bar, since it could have messages of the same size in it.
             self.damage_tracker.frame().add_viewport_rect(&size_info, x, y as i32, width, height);
 
             // Draw rectangles.
             self.renderer.draw_rects(&size_info, &metrics, rects);
+
+            // Draw workspace chrome above the terminal, but below the message bar.
+            self.draw_workspace_overlay();
+
+            // Draw message bar in the end, so it'll be above all other content.
+            self.renderer.draw_rects(&size_info, &metrics, vec![message_bar_rect]);
 
             // Relay messages to the user.
             let glyph_cache = &mut self.glyph_cache;
@@ -1006,6 +1077,9 @@ impl Display {
         } else {
             // Draw rectangles.
             self.renderer.draw_rects(&size_info, &metrics, rects);
+
+            // Draw workspace chrome above the terminal.
+            self.draw_workspace_overlay();
         }
 
         self.draw_render_timer(config);
@@ -1044,6 +1118,231 @@ impl Display {
         }
 
         self.damage_tracker.swap_damage();
+    }
+
+    /// Replace the workspace chrome drawn above the terminal content.
+    ///
+    /// The overlay persists across frames until it is replaced.
+    pub fn set_workspace_overlay(&mut self, overlay: WorkspaceRenderOverlay) {
+        self.workspace_overlay = overlay;
+        self.damage_tracker.frame().mark_fully_damaged();
+    }
+
+    /// Current workspace overlay.
+    pub fn workspace_overlay(&self) -> &WorkspaceRenderOverlay {
+        &self.workspace_overlay
+    }
+
+    /// Draw the workspace overlay in window coordinates.
+    fn draw_workspace_overlay(&mut self) {
+        if self.workspace_overlay.is_empty() {
+            return;
+        }
+
+        let size_info = self.size_info;
+        let metrics = self.glyph_cache.font_metrics();
+
+        let rects = self
+            .workspace_overlay
+            .rects
+            .iter()
+            .map(|r| RenderRect::new(r.x, r.y, r.width, r.height, r.color, r.alpha))
+            .collect();
+        self.renderer.draw_rects(&size_info, &metrics, rects);
+
+        let glyph_cache = &mut self.glyph_cache;
+        for line in &self.workspace_overlay.text {
+            if line.text.is_empty() || line.x >= size_info.width() || line.y >= size_info.height()
+            {
+                continue;
+            }
+            self.renderer.draw_string_at(
+                line.x,
+                line.y,
+                line.fg,
+                line.bg,
+                &line.text,
+                &size_info,
+                glyph_cache,
+            );
+        }
+    }
+
+    /// Draw multiple terminal panes into the window.
+    ///
+    /// Without any pane layout this is identical to [`Self::draw`]. The `primary` terminal uses
+    /// `search_state`, while extra panes are drawn without search highlighting.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_with_panes<T: EventListener>(
+        &mut self,
+        primary: MutexGuard<'_, Term<T>>,
+        extra: Vec<(MutexGuard<'_, Term<T>>, PaneViewport)>,
+        primary_viewport: Option<PaneViewport>,
+        scheduler: &mut Scheduler,
+        message_buffer: &MessageBuffer,
+        config: &UiConfig,
+        search_state: &mut SearchState,
+    ) {
+        if primary_viewport.is_none() && extra.is_empty() {
+            self.draw(primary, scheduler, message_buffer, config, search_state);
+            return;
+        }
+
+        let viewport = primary_viewport.unwrap_or(PaneViewport {
+            x: 0.,
+            y: 0.,
+            size_info: self.size_info,
+            focused: true,
+        });
+        let mut panes = vec![PaneDraw { terminal: primary, viewport }];
+        panes.extend(extra.into_iter().map(|(terminal, viewport)| PaneDraw { terminal, viewport }));
+        self.draw_panes(panes, scheduler, message_buffer, config, search_state);
+    }
+
+    /// Draw a set of terminal panes plus the workspace overlay.
+    ///
+    /// `panes` may be empty (e.g. a tab only showing info tables). The `search_state` is applied
+    /// to the focused pane only. Every frame drawn this way is fully damaged.
+    pub fn draw_panes<T: EventListener>(
+        &mut self,
+        panes: Vec<PaneDraw<'_, T>>,
+        scheduler: &mut Scheduler,
+        message_buffer: &MessageBuffer,
+        config: &UiConfig,
+        search_state: &mut SearchState,
+    ) {
+        self.make_current();
+
+        let window_size = self.size_info;
+        let background = config.colors.primary.background;
+        self.renderer.clear(background, config.window_opacity());
+
+        for PaneDraw { terminal, viewport } in panes {
+            if viewport.focused {
+                self.draw_pane(terminal, &viewport, config, search_state);
+            } else {
+                let mut pane_search = SearchState::default();
+                self.draw_pane(terminal, &viewport, config, &mut pane_search);
+            }
+        }
+
+        // Draw workspace chrome above all panes.
+        self.draw_workspace_overlay();
+
+        // Draw message bar above everything else.
+        if let Some(message) = message_buffer.message() {
+            let metrics = self.glyph_cache.font_metrics();
+            let text = message.text(&window_size);
+            let start_line = window_size.screen_lines();
+            let y = window_size.cell_height().mul_add(start_line as f32, window_size.padding_y());
+            let bg = match message.ty() {
+                MessageType::Error => config.colors.normal.red,
+                MessageType::Warning => config.colors.normal.yellow,
+            };
+            let rect =
+                RenderRect::new(0., y, window_size.width(), window_size.height() - y, bg, 1.);
+            self.renderer.draw_rects(&window_size, &metrics, vec![rect]);
+
+            let fg = config.colors.primary.background;
+            let glyph_cache = &mut self.glyph_cache;
+            for (i, message_text) in text.iter().enumerate() {
+                let point = Point::new(start_line + i, Column(0));
+                self.renderer.draw_string(
+                    point,
+                    fg,
+                    bg,
+                    message_text.chars(),
+                    &window_size,
+                    glyph_cache,
+                );
+            }
+        }
+
+        self.draw_render_timer(config);
+
+        self.window.pre_present_notify();
+
+        // Pane layouts always redraw the whole window.
+        self.damage_tracker.frame().mark_fully_damaged();
+        self.damage_tracker.next_frame().mark_fully_damaged();
+
+        self.swap_buffers();
+
+        if matches!(self.raw_window_handle, RawWindowHandle::Xcb(_) | RawWindowHandle::Xlib(_)) {
+            self.renderer.finish();
+        }
+
+        if !matches!(self.raw_window_handle, RawWindowHandle::Wayland(_)) {
+            self.request_frame(scheduler);
+        }
+
+        self.damage_tracker.swap_damage();
+    }
+
+    /// Draw a single terminal pane, clipped to its viewport.
+    fn draw_pane<T: EventListener>(
+        &mut self,
+        mut terminal: MutexGuard<'_, Term<T>>,
+        viewport: &PaneViewport,
+        config: &UiConfig,
+        search_state: &mut SearchState,
+    ) {
+        let window_size = self.size_info;
+        let pane_size = viewport.size_info;
+
+        // Content generation reads the display's size, so temporarily switch to the pane.
+        self.size_info = pane_size;
+
+        let mut content = RenderableContent::new(config, self, &terminal, search_state);
+        let mut grid_cells = Vec::new();
+        for cell in &mut content {
+            grid_cells.push(cell);
+        }
+        let background_color = content.color(NamedColor::Background as usize);
+        let cursor = content.cursor();
+        let graphics = terminal.renderable_graphics();
+        terminal.reset_damage();
+        drop(terminal);
+
+        let metrics = self.glyph_cache.font_metrics();
+        self.renderer.begin_pane(viewport.x, viewport.y, &pane_size, window_size.height());
+        self.renderer.clear_pane(background_color, config.window_opacity());
+
+        self.renderer.sync_images(&graphics.images);
+        self.renderer.draw_images(&pane_size, &graphics.placements, true);
+
+        let mut lines = RenderLines::new();
+        let cells = grid_cells.into_iter().inspect(|cell| lines.update(cell));
+        self.renderer.draw_cells(&pane_size, &mut self.glyph_cache, cells);
+
+        self.renderer.draw_images(&pane_size, &graphics.placements, false);
+
+        let mut rects = lines.rects(&metrics, &pane_size);
+        if viewport.focused {
+            rects.extend(cursor.rects(&pane_size, config.cursor.thickness()));
+        }
+        self.renderer.draw_rects(&pane_size, &metrics, rects);
+
+        // Draw the search bar on the last line of the focused pane.
+        if viewport.focused {
+            if let Some(regex) = search_state.regex() {
+                let label = match search_state.direction() {
+                    Direction::Right => FORWARD_SEARCH_LABEL,
+                    Direction::Left => BACKWARD_SEARCH_LABEL,
+                };
+                let text = Self::format_search(regex, label, pane_size.columns());
+                let point = Point::new(pane_size.screen_lines().saturating_sub(1), Column(0));
+                let num_cols = pane_size.columns();
+                let text = format!("{text:<num_cols$}");
+                let fg = config.colors.footer_bar_foreground();
+                let bg = config.colors.footer_bar_background();
+                let glyph_cache = &mut self.glyph_cache;
+                self.renderer.draw_string(point, fg, bg, text.chars(), &pane_size, glyph_cache);
+            }
+        }
+
+        self.renderer.end_pane(&window_size);
+        self.size_info = window_size;
     }
 
     /// Update to a new configuration.

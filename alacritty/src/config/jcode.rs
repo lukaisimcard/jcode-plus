@@ -1,0 +1,120 @@
+//! jcode+ branding and default program selection.
+
+use std::env;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use crate::config::ui_config::Program;
+
+/// Product name.
+pub const PRODUCT_NAME: &str = "jcode+";
+
+/// Program launched by default.
+pub const JCODE_PROGRAM: &str = "jcode";
+
+/// Environment variable disabling the jcode auto-launch.
+pub const SHELL_ONLY_ENV: &str = "JCODE_PLUS_SHELL_ONLY";
+
+/// Config directory and file stems checked before falling back to Alacritty's.
+pub const CONFIG_NAMES: [&str; 3] = ["jcode+", "jcode-plus", "alacritty"];
+
+static NEXT_WINDOW_ID: AtomicU32 = AtomicU32::new(1);
+
+/// Allocate a unique id for a new terminal, exported as `KITTY_WINDOW_ID`.
+pub fn next_window_id() -> u32 {
+    NEXT_WINDOW_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Environment variables exported to every child process.
+pub fn child_env(window_id: u32) -> Vec<(String, String)> {
+    vec![
+        ("TERM_PROGRAM".into(), PRODUCT_NAME.into()),
+        ("TERM_PROGRAM_VERSION".into(), env!("CARGO_PKG_VERSION").into()),
+        ("JCODE_PLUS".into(), "1".into()),
+        ("KITTY_WINDOW_ID".into(), window_id.to_string()),
+    ]
+}
+
+/// Default program when no shell is configured: `jcode` if available, otherwise the OS shell.
+pub fn default_program() -> Option<Program> {
+    if env::var(SHELL_ONLY_ENV).is_ok_and(|v| v == "1") {
+        return None;
+    }
+
+    let path = env::var_os("PATH")?;
+    let pathext = env::var_os("PATHEXT");
+    find_in_path(JCODE_PROGRAM, &path, pathext.as_deref())
+        .map(|path| Program::Just(path.to_string_lossy().into_owned()))
+}
+
+/// Search `program` in a `PATH`-style list, honoring `PATHEXT` on Windows.
+pub fn find_in_path(program: &str, path: &OsStr, pathext: Option<&OsStr>) -> Option<PathBuf> {
+    let extensions: Vec<String> = if cfg!(windows) {
+        let pathext = pathext.map(|ext| ext.to_string_lossy().into_owned());
+        let pathext = pathext.unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".into());
+        pathext.split(';').filter(|ext| !ext.is_empty()).map(str::to_owned).collect()
+    } else {
+        Vec::new()
+    };
+
+    env::split_paths(path).filter(|dir| !dir.as_os_str().is_empty()).find_map(|dir| {
+        let candidate = dir.join(program);
+        if is_executable(&candidate) {
+            return Some(candidate);
+        }
+        extensions.iter().find_map(|ext| {
+            let candidate = dir.join(format!("{program}{}", ext.to_ascii_lowercase()));
+            is_executable(&candidate).then_some(candidate)
+        })
+    })
+}
+
+#[cfg(unix)]
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.metadata().is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn is_executable(path: &Path) -> bool {
+    path.is_file()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_program_in_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = if cfg!(windows) { "jcode.exe" } else { "jcode" };
+        let file = dir.path().join(name);
+        std::fs::write(&file, b"").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let path = env::join_paths([Path::new("/nonexistent-dir"), dir.path()]).unwrap();
+        let found = find_in_path("jcode", &path, Some(OsStr::new(".COM;.EXE"))).unwrap();
+        assert_eq!(found.file_name().unwrap().to_ascii_lowercase(), OsStr::new(name));
+        assert!(find_in_path("missing-program", &path, None).is_none());
+    }
+
+    #[test]
+    fn child_env_contents() {
+        let env = child_env(7);
+        assert!(env.contains(&("TERM_PROGRAM".into(), "jcode+".into())));
+        assert!(env.contains(&("JCODE_PLUS".into(), "1".into())));
+        assert!(env.contains(&("KITTY_WINDOW_ID".into(), "7".into())));
+    }
+
+    #[test]
+    fn window_ids_increase() {
+        let a = next_window_id();
+        let b = next_window_id();
+        assert!(b > a);
+    }
+}

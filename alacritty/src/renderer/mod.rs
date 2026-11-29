@@ -13,6 +13,7 @@ use log::{LevelFilter, debug, info};
 use unicode_width::UnicodeWidthChar;
 
 use alacritty_terminal::index::Point;
+use alacritty_terminal::graphics::{KittyImageFrame, VisibleImagePlacement};
 use alacritty_terminal::term::cell::Flags;
 
 use crate::config::debug::RendererPreference;
@@ -20,9 +21,11 @@ use crate::display::SizeInfo;
 use crate::display::color::Rgb;
 use crate::display::content::RenderableCell;
 use crate::gl;
+use crate::renderer::images::ImageRenderer;
 use crate::renderer::rects::{RectRenderer, RenderRect};
 use crate::renderer::shader::ShaderError;
 
+pub mod images;
 pub mod platform;
 pub mod rects;
 mod shader;
@@ -89,7 +92,14 @@ enum TextRendererProvider {
 pub struct Renderer {
     text_renderer: TextRendererProvider,
     rect_renderer: RectRenderer,
+    image_renderer: Option<ImageRenderer>,
     robustness: bool,
+
+    /// Bottom-left origin of the active pane in OpenGL window coordinates.
+    origin: (i32, i32),
+
+    /// Whether rendering is currently clipped to a pane.
+    scissor: bool,
 }
 
 /// Wrapper around gl::GetString with error checking and reporting.
@@ -150,15 +160,24 @@ impl Renderer {
             None => (shader_version.as_ref() >= "3.3" && !is_gles_context, true),
         };
 
-        let (text_renderer, rect_renderer) = if use_glsl3 {
+        let (text_renderer, rect_renderer, shader_version) = if use_glsl3 {
             let text_renderer = TextRendererProvider::Glsl3(Glsl3Renderer::new()?);
             let rect_renderer = RectRenderer::new(ShaderVersion::Glsl3)?;
-            (text_renderer, rect_renderer)
+            (text_renderer, rect_renderer, ShaderVersion::Glsl3)
         } else {
             let text_renderer =
                 TextRendererProvider::Gles2(Gles2Renderer::new(allow_dsb, is_gles_context)?);
             let rect_renderer = RectRenderer::new(ShaderVersion::Gles2)?;
-            (text_renderer, rect_renderer)
+            (text_renderer, rect_renderer, ShaderVersion::Gles2)
+        };
+
+        // Image support is optional, failing to compile its shader must not break the terminal.
+        let image_renderer = match ImageRenderer::new(shader_version) {
+            Ok(image_renderer) => Some(image_renderer),
+            Err(err) => {
+                info!("Error compiling image shader: {err}\n  inline images are disabled");
+                None
+            },
         };
 
         // Enable debug logging for OpenGL as well.
@@ -171,7 +190,102 @@ impl Renderer {
             }
         }
 
-        Ok(Self { text_renderer, rect_renderer, robustness })
+        Ok(Self {
+            text_renderer,
+            rect_renderer,
+            image_renderer,
+            robustness,
+            origin: (0, 0),
+            scissor: false,
+        })
+    }
+
+    /// Upload pending image data to the GPU.
+    pub fn sync_images(&mut self, images: &[KittyImageFrame]) {
+        if let Some(image_renderer) = &mut self.image_renderer {
+            image_renderer.sync(images);
+        }
+    }
+
+    /// Draw image placements for one layer. Returns `true` if anything was drawn.
+    pub fn draw_images(
+        &mut self,
+        size_info: &SizeInfo,
+        placements: &[VisibleImagePlacement],
+        below_text: bool,
+    ) -> bool {
+        if self.image_renderer.is_none() || placements.is_empty() {
+            return false;
+        }
+
+        unsafe {
+            self.set_full_viewport(size_info);
+            gl::BlendFuncSeparate(
+                gl::SRC_ALPHA,
+                gl::ONE_MINUS_SRC_ALPHA,
+                gl::ONE,
+                gl::ONE_MINUS_SRC_ALPHA,
+            );
+        }
+
+        let drawn = self
+            .image_renderer
+            .as_mut()
+            .is_some_and(|renderer| renderer.draw(size_info, placements, below_text));
+
+        unsafe {
+            gl::BlendFunc(gl::SRC1_COLOR, gl::ONE_MINUS_SRC1_COLOR);
+        }
+        self.set_viewport(size_info);
+
+        drawn
+    }
+
+    /// Restrict rendering to a pane.
+    ///
+    /// `x`/`y` are the pane's top-left position in window pixels, `window_height` is the total
+    /// window height. Rendering calls afterwards use the pane's [`SizeInfo`].
+    pub fn begin_pane(&mut self, x: f32, y: f32, size_info: &SizeInfo, window_height: f32) {
+        let gl_y = window_height - (y + size_info.height());
+        self.origin = (x as i32, gl_y as i32);
+        self.scissor = true;
+        unsafe {
+            gl::Enable(gl::SCISSOR_TEST);
+            gl::Scissor(
+                self.origin.0,
+                self.origin.1,
+                size_info.width() as i32,
+                size_info.height() as i32,
+            );
+        }
+        self.resize(size_info);
+    }
+
+    /// Stop clipping rendering to a pane and restore the window-wide state.
+    pub fn end_pane(&mut self, window_size_info: &SizeInfo) {
+        self.origin = (0, 0);
+        if self.scissor {
+            unsafe { gl::Disable(gl::SCISSOR_TEST) };
+            self.scissor = false;
+        }
+        self.resize(window_size_info);
+    }
+
+    /// Fill a pane area with a color (scissored clear).
+    pub fn clear_pane(&self, color: Rgb, alpha: f32) {
+        self.clear(color, alpha);
+    }
+
+    /// Set the viewport covering the whole pane, including padding.
+    fn set_full_viewport(&self, size_info: &SizeInfo) {
+        unsafe {
+            gl::Viewport(
+                self.origin.0,
+                self.origin.1,
+                size_info.width() as i32,
+                size_info.height() as i32,
+            );
+        }
     }
 
     pub fn draw_cells<I: Iterator<Item = RenderableCell>>(
@@ -229,6 +343,42 @@ impl Renderer {
         self.draw_cells(size_info, glyph_cache, cells);
     }
 
+    /// Draw a single line of text with its top-left corner at window pixel `(x, y)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_string_at(
+        &mut self,
+        x: f32,
+        y: f32,
+        fg: Rgb,
+        bg: Rgb,
+        text: &str,
+        window_size_info: &SizeInfo,
+        glyph_cache: &mut GlyphCache,
+    ) {
+        let cell_width = window_size_info.cell_width();
+        let cell_height = window_size_info.cell_height();
+        let width = (window_size_info.width() - x).max(cell_width);
+        let line_size = SizeInfo::new(width, cell_height, cell_width, cell_height, 0., 0., false);
+
+        let saved_origin = self.origin;
+        let gl_y = window_size_info.height() - (y + cell_height);
+        self.origin = (saved_origin.0 + x as i32, saved_origin.1 + gl_y as i32);
+        self.resize(&line_size);
+
+        let max_chars = ((width / cell_width) as usize).max(1);
+        self.draw_string(
+            Point::new(0, alacritty_terminal::index::Column(0)),
+            fg,
+            bg,
+            text.chars().take(max_chars),
+            &line_size,
+            glyph_cache,
+        );
+
+        self.origin = saved_origin;
+        self.resize(window_size_info);
+    }
+
     pub fn with_loader<F, T>(&mut self, func: F) -> T
     where
         F: FnOnce(LoaderApi<'_>) -> T,
@@ -248,7 +398,7 @@ impl Renderer {
         // Prepare rect rendering state.
         unsafe {
             // Remove padding from viewport.
-            gl::Viewport(0, 0, size_info.width() as i32, size_info.height() as i32);
+            self.set_full_viewport(size_info);
             gl::BlendFuncSeparate(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA, gl::SRC_ALPHA, gl::ONE);
         }
 
@@ -331,8 +481,8 @@ impl Renderer {
     pub fn set_viewport(&self, size: &SizeInfo) {
         unsafe {
             gl::Viewport(
-                size.padding_x() as i32,
-                size.padding_y() as i32,
+                self.origin.0 + size.padding_x() as i32,
+                self.origin.1 + size.padding_y() as i32,
                 size.width() as i32 - 2 * size.padding_x() as i32,
                 size.height() as i32 - 2 * size.padding_y() as i32,
             );

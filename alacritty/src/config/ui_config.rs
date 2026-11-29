@@ -129,14 +129,23 @@ impl UiConfig {
 
     /// Derive [`PtyOptions`] from the config.
     pub fn pty_config(&self) -> PtyOptions {
-        let shell = self.terminal.shell.clone().or_else(|| self.shell.clone()).map(Into::into);
+        // Launch jcode by default when no shell is configured; CLI commands override this later.
+        let shell = self
+            .terminal
+            .shell
+            .clone()
+            .or_else(|| self.shell.clone())
+            .or_else(crate::config::jcode::default_program)
+            .map(Into::into);
         let working_directory =
             self.working_directory.clone().or_else(|| self.general.working_directory.clone());
+        let window_id = crate::config::jcode::next_window_id();
+        let env = crate::config::jcode::child_env(window_id).into_iter().collect();
         PtyOptions {
             working_directory,
             shell,
             drain_on_exit: false,
-            env: HashMap::new(),
+            env,
             #[cfg(target_os = "windows")]
             escape_args: false,
         }

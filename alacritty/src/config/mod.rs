@@ -16,6 +16,7 @@ pub mod cursor;
 pub mod debug;
 pub mod font;
 pub mod general;
+pub mod jcode;
 pub mod monitor;
 pub mod scrolling;
 pub mod selection;
@@ -361,30 +362,38 @@ fn prune_yaml_nulls(value: &mut serde_yaml::Value, warn_pruned: bool) {
     }
 }
 
-/// Get the location of the first found default config file paths
-/// according to the following order:
+/// Get the location of the first found default config file.
 ///
-/// 1. $XDG_CONFIG_HOME/alacritty/alacritty.toml
-/// 2. $XDG_CONFIG_HOME/alacritty.toml
-/// 3. $HOME/.config/alacritty/alacritty.toml
-/// 4. $HOME/.alacritty.toml
-/// 5. /etc/alacritty/alacritty.toml
-#[cfg(not(windows))]
+/// The jcode+ names (`jcode+`, `jcode-plus`) are checked first, falling back to `alacritty`, so
+/// existing Alacritty configurations keep working unchanged.
 pub fn installed_config(suffix: &str) -> Option<PathBuf> {
-    let file_name = format!("alacritty.{suffix}");
+    jcode::CONFIG_NAMES.iter().find_map(|name| installed_config_named(name, suffix))
+}
+
+/// Get the location of the first found config file for `name` in the following order:
+///
+/// 1. $XDG_CONFIG_HOME/<name>/<name>.toml
+/// 2. $XDG_CONFIG_HOME/<name>.toml
+/// 3. $HOME/.config/<name>/<name>.toml
+/// 4. $HOME/.<name>.toml
+/// 5. /etc/<name>/<name>.toml
+#[cfg(not(windows))]
+fn installed_config_named(name: &str, suffix: &str) -> Option<PathBuf> {
+    let file_name = format!("{name}.{suffix}");
 
     // Try using XDG location by default.
-    xdg::BaseDirectories::with_prefix("alacritty")
+    xdg::BaseDirectories::with_prefix(name)
         .find_config_file(&file_name)
         .or_else(|| xdg::BaseDirectories::new().find_config_file(&file_name))
         .or_else(|| {
             if let Ok(home) = env::var("HOME") {
-                // Fallback path: $HOME/.config/alacritty/alacritty.toml.
-                let fallback = PathBuf::from(&home).join(".config/alacritty").join(&file_name);
+                // Fallback path: $HOME/.config/<name>/<name>.toml.
+                let fallback =
+                    PathBuf::from(&home).join(".config").join(name).join(&file_name);
                 if fallback.exists() {
                     return Some(fallback);
                 }
-                // Fallback path: $HOME/.alacritty.toml.
+                // Fallback path: $HOME/.<name>.toml.
                 let hidden_name = format!(".{file_name}");
                 let fallback = PathBuf::from(&home).join(hidden_name);
                 if fallback.exists() {
@@ -392,15 +401,15 @@ pub fn installed_config(suffix: &str) -> Option<PathBuf> {
                 }
             }
 
-            let fallback = PathBuf::from("/etc/alacritty").join(&file_name);
+            let fallback = PathBuf::from("/etc").join(name).join(&file_name);
             fallback.exists().then_some(fallback)
         })
 }
 
 #[cfg(windows)]
-pub fn installed_config(suffix: &str) -> Option<PathBuf> {
-    let file_name = format!("alacritty.{suffix}");
-    dirs::config_dir().map(|path| path.join("alacritty").join(file_name)).filter(|new| new.exists())
+fn installed_config_named(name: &str, suffix: &str) -> Option<PathBuf> {
+    let file_name = format!("{name}.{suffix}");
+    dirs::config_dir().map(|path| path.join(name).join(file_name)).filter(|new| new.exists())
 }
 
 #[cfg(test)]
