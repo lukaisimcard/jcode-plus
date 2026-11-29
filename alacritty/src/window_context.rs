@@ -246,12 +246,20 @@ impl WindowContext {
         );
 
         let win_id = display.window.id();
-        let initial_pane = Pane::spawn_terminal(
+        // Launch the first jcode pane with the persisted model choice unless `-e` overrides it.
+        let spawn = if options.terminal_options.command().is_none() {
+            crate::workspace::model_picker::spawn_defaults_from_profile()
+        } else {
+            Default::default()
+        };
+        let initial_pane = Pane::spawn_terminal_opts(
             &config,
             initial_pane_size,
             win_id,
             proxy.clone(),
             Some(&options),
+            &spawn,
+            None,
         )?;
         let workspace = Workspace::from_initial_pane(initial_pane);
 

@@ -33,8 +33,11 @@ use crate::workspace::tab_bar::{TabBarHit, TabBarLayout, TabChip, TabSortMode};
 use crate::workspace::theme::StudioProfile;
 
 pub mod chrome;
+pub mod dropdown;
 pub mod info_pane;
 pub mod layout;
+pub mod model_picker;
+pub mod models;
 pub mod sidebar;
 pub mod status_bar;
 pub mod tab_bar;
@@ -317,6 +320,8 @@ pub struct Workspace {
     pub hover_dirty: bool,
     /// Cached git branch of the project folder (status bar).
     pub git_branch: chrome::GitBranchCache,
+    /// Top-bar model picker pill + dropdown.
+    pub model_picker: model_picker::ModelPicker,
 }
 
 impl Workspace {
@@ -366,12 +371,13 @@ impl Workspace {
             pane_header_hits: Vec::new(),
             dragging_divider: None,
             alt_scroll_locked: false,
-            spawn_defaults: SpawnOptions::default(),
+            spawn_defaults: model_picker::spawn_defaults_from_profile(),
             save_flash_until: None,
             next_order: 1,
             hover_pos: None,
             hover_dirty: false,
             git_branch: chrome::GitBranchCache::default(),
+            model_picker: Default::default(),
         }
     }
 
@@ -399,12 +405,13 @@ impl Workspace {
             pane_header_hits: Vec::new(),
             dragging_divider: None,
             alt_scroll_locked: false,
-            spawn_defaults: SpawnOptions::default(),
+            spawn_defaults: model_picker::spawn_defaults_from_profile(),
             save_flash_until: None,
             next_order: 1,
             hover_pos: None,
             hover_dirty: false,
             git_branch: chrome::GitBranchCache::default(),
+            model_picker: Default::default(),
         }
     }
 
@@ -1172,6 +1179,7 @@ impl Workspace {
 
         // Top studio header & workspace tabs.
         if self.tab_bar_visible() {
+            self.reserve_model_pill(cw);
             let chips: Vec<TabChip<'_>> = self
                 .tabs
                 .iter()
@@ -1197,6 +1205,8 @@ impl Workspace {
                 hover: self.hover_pos,
             };
             self.tab_bar.build(&params, &pal, &mut overlay.rects, &mut overlay.text);
+            drop(chips);
+            self.build_model_pill(cw, ch, &pal, &mut overlay);
         }
 
         // Collapsible left T3-inspired sidebar.
@@ -1255,6 +1265,7 @@ impl Workspace {
             );
         }
 
+        self.build_model_popup(window_size, &pal, &mut overlay);
         overlay
     }
 
@@ -1322,6 +1333,9 @@ impl Workspace {
             return WorkspaceInputResult::Ignored;
         }
         let mods = modifiers.state();
+        if self.model_picker_key(&key.logical_key, &mods) {
+            return WorkspaceInputResult::Consumed;
+        }
         let ctrl_shift = mods.control_key() && mods.shift_key() && !mods.alt_key();
         let ctrl_alt_shift = mods.control_key() && mods.alt_key() && mods.shift_key();
         let alt_shift = mods.alt_key() && mods.shift_key() && !mods.control_key();
@@ -1400,6 +1414,10 @@ impl Workspace {
                 },
                 Key::Character(c) if c.eq_ignore_ascii_case("s") => {
                     self.cycle_tab_sort();
+                    return WorkspaceInputResult::Consumed;
+                },
+                Key::Character(c) if c.eq_ignore_ascii_case("m") => {
+                    self.toggle_model_picker();
                     return WorkspaceInputResult::Consumed;
                 },
                 Key::Character(c) if c.eq_ignore_ascii_case("b") => {
@@ -1550,6 +1568,9 @@ impl Workspace {
         }
         if state != ElementState::Pressed || button != MouseButton::Left {
             return WorkspaceInputResult::Ignored;
+        }
+        if self.model_picker_click(px, py) {
+            return WorkspaceInputResult::Consumed;
         }
 
         // 1. Top studio header / tab bar.
@@ -1750,6 +1771,9 @@ impl Workspace {
 
     pub fn handle_cursor_moved(&mut self, px: f32, py: f32, window_size: &SizeInfo) -> bool {
         let prev_hover = self.hover_pos.replace((px, py));
+        if self.model_picker_hover(px, py) || self.model_picker.is_open() {
+            return true;
+        }
         if let Some(anchor) = self.dragging_divider {
             let bounds = self.content_bounds(window_size);
             return self.active_tab_mut().root.set_ratio_at_mouse(anchor, bounds, px, py, DIVIDER_PX);
@@ -1799,6 +1823,9 @@ impl Workspace {
     }
 
     pub fn handle_mouse_wheel(&mut self, delta: MouseScrollDelta) -> bool {
+        if self.model_picker_scroll(delta) {
+            return true;
+        }
         let active_id = self.active_pane_id();
         let Some(pane) = self.panes.get_mut(&active_id) else { return false };
         let PaneKind::Info(info) = &mut pane.kind else { return false };
