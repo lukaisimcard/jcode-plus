@@ -2,9 +2,13 @@
 //! and quick views.
 
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use alacritty_terminal::event::Event as TerminalEvent;
+
 use crate::display::{OverlayRect, OverlayTextLine};
+use crate::event::{EventProxy, EventType};
 use crate::workspace::info_pane::InfoKind;
 use crate::workspace::layout::PaneRect;
 use crate::workspace::projects::{self, ProjectHit, ProjectsView, SectionMetrics};
@@ -51,6 +55,13 @@ pub struct SidebarLayout {
     zones: Vec<HitZone>,
     cached_sessions: Vec<RecentSessionItem>,
     last_scan: Instant,
+    /// Background session scan result slot (scans never run on the UI thread).
+    scan_slot: Option<Arc<Mutex<Option<Vec<RecentSessionItem>>>>>,
+    /// Window wake handle for background results (set by `sync_projects_view`).
+    pub wake: Option<EventProxy>,
+    /// `(id, label)` of RECENT rows for the active project, rebuilt only on change.
+    recent_rows: Vec<(String, String)>,
+    recent_dirty: bool,
     /// PROJECTS section snapshot, set by `Workspace::sync_projects_view` each frame.
     pub projects: Option<ProjectsView>,
     /// Active project: RECENT only lists sessions that ran in this folder.
@@ -64,6 +75,10 @@ impl Default for SidebarLayout {
             zones: Vec::new(),
             cached_sessions: Vec::new(),
             last_scan: Instant::now() - Duration::from_secs(60),
+            scan_slot: None,
+            wake: None,
+            recent_rows: Vec::new(),
+            recent_dirty: true,
             projects: None,
             project_filter: None,
         }
@@ -76,28 +91,59 @@ impl SidebarLayout {
     }
 
     pub fn refresh_sessions_if_stale(&mut self, jcode_home: Option<&PathBuf>) {
+        if let Some(slot) = &self.scan_slot {
+            if let Some(items) = slot.lock().ok().and_then(|mut s| s.take()) {
+                self.cached_sessions = items;
+                self.scan_slot = None;
+                self.recent_dirty = true;
+            }
+            return;
+        }
         if self.last_scan.elapsed() < Duration::from_secs(6) {
             return;
         }
         self.last_scan = Instant::now();
-        self.cached_sessions = scan_recent_sessions(jcode_home);
+        let slot = Arc::new(Mutex::new(None));
+        let out = slot.clone();
+        let home = jcode_home.cloned();
+        let wake = self.wake.clone();
+        let spawned = std::thread::Builder::new().name("jcode-session-scan".into()).spawn(move || {
+            let items = scan_recent_sessions(home.as_ref());
+            if let Ok(mut s) = out.lock() {
+                *s = Some(items);
+            }
+            if let Some(w) = wake {
+                w.send_event(EventType::Terminal(TerminalEvent::Wakeup));
+            }
+        });
+        if spawned.is_ok() {
+            self.scan_slot = Some(slot);
+        }
     }
 
     /// Group RECENT sessions under the active project folder.
     pub fn set_project_filter(&mut self, dir: Option<PathBuf>) {
         self.project_filter = dir;
+        self.recent_dirty = true;
     }
 
-    fn visible_sessions(&self) -> Vec<&RecentSessionItem> {
-        self.cached_sessions
-            .iter()
-            .filter(|s| match (&self.project_filter, &s.working_dir) {
-                (Some(f), Some(w)) => projects::same_path(f, w),
-                (Some(_), None) => false,
-                (None, _) => true,
-            })
-            .take(6)
-            .collect()
+    fn rebuild_recent_if_dirty(&mut self) {
+        if !std::mem::take(&mut self.recent_dirty) {
+            return;
+        }
+        let filter = self.project_filter.as_ref().map(|f| projects::path_key(f));
+        self.recent_rows.clear();
+        self.recent_rows.extend(
+            self.cached_sessions
+                .iter()
+                .filter(|s| match (&filter, &s.working_dir) {
+                    (Some(f), Some(w)) => projects::path_key(w) == *f,
+                    (Some(_), None) => false,
+                    (None, _) => true,
+                })
+                .take(6)
+                .map(|s| (s.id.clone(), format!("  {}", s.label))),
+        );
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -256,9 +302,8 @@ impl SidebarLayout {
         }
 
         // Section 2: RECENT SESSIONS (live from ~/.jcode/sessions/)
-        let recent: Vec<(String, String)> =
-            self.visible_sessions().into_iter().map(|s| (s.id.clone(), s.label.clone())).collect();
-        if !recent.is_empty() && cur_y + cell_h + row_h < limit_y {
+        self.rebuild_recent_if_dirty();
+        if !self.recent_rows.is_empty() && cur_y + cell_h + row_h < limit_y {
             text.push(OverlayTextLine {
                 x: pad_x,
                 y: cur_y,
@@ -268,12 +313,12 @@ impl SidebarLayout {
             });
             cur_y += (cell_h + 6.0).round();
 
-            for (id, label) in recent {
+            for (id, label) in &self.recent_rows {
                 if cur_y + row_h >= limit_y {
                     break;
                 }
                 let r = PaneRect::new(pad_x, cur_y, inner_w, row_h);
-                let line: String = format!("  {label}").chars().take(max_chars).collect();
+                let line: String = label.chars().take(max_chars).collect();
                 text.push(OverlayTextLine {
                     x: (r.x + 2.0).round(),
                     y: (cur_y + (row_h - cell_h) * 0.5).round().max(cur_y + 1.0),
@@ -283,7 +328,7 @@ impl SidebarLayout {
                 });
                 self.zones.push(HitZone {
                     rect: r,
-                    hit: SidebarHit::ResumeSession(id),
+                    hit: SidebarHit::ResumeSession(id.clone()),
                 });
                 cur_y += row_h + 1.0;
             }

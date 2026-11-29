@@ -21,8 +21,8 @@ use alacritty_terminal::event::Event as TerminalEvent;
 use crate::config::UiConfig;
 use crate::config::jcode::studio_config_dir;
 use crate::display::{OverlayRect, OverlayTextLine, SizeInfo};
-use crate::event::{Event, EventType};
-use crate::workspace::Workspace;
+use crate::event::{Event, EventProxy, EventType};
+use crate::workspace::{PaneKind, Workspace};
 use crate::workspace::chrome::{self, ellipsize, is_hover, text_px};
 use crate::workspace::layout::PaneRect;
 use crate::workspace::sidebar::SidebarHit;
@@ -305,8 +305,10 @@ pub fn create_project_dir(parent: &Path, name: &str, git_init: bool) -> Result<P
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
-        // A missing git is not fatal: the folder is still a usable project.
-        let _ = cmd.output();
+        // Run off the UI thread; a missing git is not fatal (the folder is still usable).
+        let _ = std::thread::Builder::new().name("jcode-git-init".into()).spawn(move || {
+            let _ = cmd.output();
+        });
     }
     Ok(dir)
 }
@@ -576,16 +578,56 @@ struct PendingPick {
 pub struct ProjectsState {
     pub store: ProjectStore,
     loaded: bool,
+    /// Background `projects.json` load / session-history seed in flight.
+    loading: Option<Arc<Mutex<Option<ProjectStore>>>>,
+    /// Sidebar rows need rebuilding (store or active project changed).
+    view_dirty: bool,
+    last_active: Option<PathBuf>,
     pending: Option<PendingPick>,
     pub input: Option<NewProjectInput>,
     status: Option<(String, Instant)>,
 }
 
 impl ProjectsState {
-    pub fn ensure_loaded(&mut self, jcode_home: Option<&Path>) {
-        if !self.loaded {
+    /// Kick off (once) a background load; adopt the result when ready. Never blocks.
+    pub fn ensure_loaded(&mut self, jcode_home: Option<PathBuf>, wake: Option<EventProxy>) {
+        if self.loaded {
+            return;
+        }
+        if let Some(slot) = &self.loading {
+            if let Some(store) = slot.lock().ok().and_then(|mut s| s.take()) {
+                // Keep anything touched while loading (e.g. a project opened immediately).
+                let touched = !self.store.projects.is_empty();
+                let mut store = store;
+                for p in self.store.projects.drain(..) {
+                    store.projects.push(p);
+                }
+                store.normalize();
+                self.store = store;
+                self.loaded = true;
+                self.loading = None;
+                self.view_dirty = true;
+                if touched {
+                    self.save_async();
+                }
+            }
+            return;
+        }
+        let slot = Arc::new(Mutex::new(None));
+        let out = slot.clone();
+        let spawned = std::thread::Builder::new().name("jcode-projects-load".into()).spawn(move || {
+            let store = ProjectStore::load_or_seed(jcode_home.as_deref());
+            if let Ok(mut s) = out.lock() {
+                *s = Some(store);
+            }
+            if let Some(w) = wake {
+                w.send_event(EventType::Terminal(TerminalEvent::Wakeup));
+            }
+        });
+        if spawned.is_ok() {
+            self.loading = Some(slot);
+        } else {
             self.loaded = true;
-            self.store = ProjectStore::load_or_seed(jcode_home);
         }
     }
 
@@ -595,6 +637,19 @@ impl ProjectsState {
 
     fn flash(&mut self, msg: impl Into<String>) {
         self.status = Some((msg.into(), Instant::now()));
+    }
+
+    /// Persist the store off the UI thread.
+    fn save_async(&mut self) {
+        self.view_dirty = true;
+        if !self.loaded {
+            // Saving now would clobber the not-yet-loaded file; the merge on load keeps it.
+            return;
+        }
+        let store = self.store.clone();
+        let _ = std::thread::Builder::new().name("jcode-projects-save".into()).spawn(move || {
+            let _ = store.save();
+        });
     }
 }
 
@@ -868,33 +923,58 @@ impl Workspace {
         std::env::var_os("JCODE_HOME").map(Into::into)
     }
 
-    /// Refresh the sidebar's projects snapshot and session filter. Call before `sidebar.build`.
+    /// Wake handle for background work (any terminal pane's proxy targets this window).
+    fn projects_wake_proxy(&self) -> Option<EventProxy> {
+        self.panes.values().find_map(|p| match &p.kind {
+            PaneKind::Terminal(tp) => Some(tp.event_proxy.clone()),
+            PaneKind::Info(_) => None,
+        })
+    }
+
+    /// Update the sidebar's projects snapshot in place. Call before `sidebar.build`.
+    /// Cheap per frame: rows are rebuilt only when the store or active project changes.
     pub fn sync_projects_view(&mut self) {
-        let home = Self::jcode_home_path();
-        self.projects.ensure_loaded(home.as_deref());
+        let wake = self.projects_wake_proxy();
+        if !self.projects.loaded {
+            self.projects.ensure_loaded(Self::jcode_home_path(), wake.clone());
+        }
+        self.sidebar.wake = wake;
         if self.projects.status.as_ref().is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(6)) {
             self.projects.status = None;
         }
-        let active = self.project_dir();
-        let rows = self
-            .projects
-            .store
-            .projects
-            .iter()
-            .map(|p| ProjectRowView {
-                name: p.name.clone(),
-                parent: display_parent(&p.path),
-                active: active.as_deref().is_some_and(|a| same_path(a, &p.path)),
-            })
-            .collect();
-        self.sidebar.projects = Some(ProjectsView {
-            rows,
-            input: self.projects.input.clone(),
-            picking: self.projects.is_picking(),
-            status: self.projects.status.as_ref().map(|(s, _)| s.clone()),
-            hover: self.hover_pos,
-        });
-        self.sidebar.set_project_filter(active);
+        let active = self.spawn_defaults.cwd.as_deref();
+        let active_changed = match (active, self.projects.last_active.as_deref()) {
+            (Some(a), Some(b)) => !same_path(a, b),
+            (None, None) => false,
+            _ => true,
+        };
+        if active_changed {
+            self.projects.last_active = active.map(Path::to_path_buf);
+            self.projects.view_dirty = true;
+            self.sidebar.set_project_filter(self.projects.last_active.clone());
+        }
+
+        let view = self.sidebar.projects.get_or_insert_with(Default::default);
+        if std::mem::take(&mut self.projects.view_dirty) {
+            let active = self.projects.last_active.as_deref();
+            view.rows.clear();
+            view.rows.extend(self.projects.store.projects.iter().take(MAX_VISIBLE).map(|p| {
+                ProjectRowView {
+                    name: p.name.clone(),
+                    parent: display_parent(&p.path),
+                    active: active.is_some_and(|a| same_path(a, &p.path)),
+                }
+            }));
+        }
+        view.hover = self.hover_pos;
+        view.picking = self.projects.pending.is_some();
+        if view.input != self.projects.input {
+            view.input = self.projects.input.clone();
+        }
+        let status = self.projects.status.as_ref().map(|(s, _)| s.as_str());
+        if view.status.as_deref() != status {
+            view.status = status.map(str::to_owned);
+        }
     }
 
     /// Make `path` the active project and open a new jcode tab in it.
@@ -908,14 +988,13 @@ impl Workspace {
     ) {
         if !path.is_dir() {
             self.projects.store.remove(&path);
-            let _ = self.projects.store.save();
+            self.projects.save_async();
             self.projects.flash("Folder no longer exists");
             return;
         }
         self.projects.store.touch(&path);
-        let _ = self.projects.store.save();
-        self.spawn_defaults.cwd = Some(path.clone());
-        self.sidebar.set_project_filter(Some(path));
+        self.projects.save_async();
+        self.spawn_defaults.cwd = Some(path);
         match self.spawn_default_pane(config, *window_size, window_id, proxy) {
             Ok(pane) => self.add_tab(pane),
             Err(err) => self.projects.flash(format!("Spawn failed: {err}")),
@@ -1102,5 +1181,42 @@ mod tests {
     fn left_ellipsis_keeps_tail() {
         assert_eq!(ellipsize_left("C:\\Users\\me\\code", 8), "..e\\code");
         assert_eq!(ellipsize_left("short", 8), "short");
+    }
+
+    #[test]
+    fn section_build_is_cheap_and_hit_testable() {
+        let pal = crate::workspace::theme::StudioProfile::default().palette();
+        let rows = (0..10)
+            .map(|i| ProjectRowView { name: format!("proj{i}"), parent: "~\\code".into(), active: i == 1 })
+            .collect();
+        let mut view = ProjectsView { rows, ..Default::default() };
+        let m = SectionMetrics { pad_x: 10.0, inner_w: 180.0, row_h: 22.0, cell_w: 8.0, cell_h: 16.0, limit_y: 2000.0 };
+        let (mut rects, mut text, mut zones) = (Vec::new(), Vec::new(), Vec::new());
+        let t = Instant::now();
+        for _ in 0..1000 {
+            rects.clear();
+            text.clear();
+            zones.clear();
+            build_section(&view, &m, 0.0, &pal, &mut rects, &mut text, &mut zones);
+        }
+        let per_frame = t.elapsed() / 1000;
+        eprintln!("projects section: {} rects, {} text, {per_frame:?}/frame", rects.len(), text.len());
+        assert!(rects.len() <= 24 && text.len() <= 16);
+        assert!(per_frame < Duration::from_millis(1));
+        // 6 visible rows + Open/New buttons.
+        assert_eq!(zones.len(), MAX_VISIBLE + 2);
+        assert!(zones.iter().any(|(_, h)| *h == SidebarHit::Project(ProjectHit::Select(1))));
+
+        view.input = Some(NewProjectInput {
+            parent: PathBuf::from("C:\\code"),
+            name: "demo".into(),
+            git_init: true,
+            error: Some("oops".into()),
+        });
+        zones.clear();
+        build_section(&view, &m, 0.0, &pal, &mut rects, &mut text, &mut zones);
+        for hit in [ProjectHit::FocusInput, ProjectHit::ToggleGitInit, ProjectHit::Create, ProjectHit::Cancel] {
+            assert!(zones.iter().any(|(_, h)| *h == SidebarHit::Project(hit.clone())));
+        }
     }
 }
