@@ -13,6 +13,7 @@ use crate::event::EventProxy;
 use crate::workspace::{PaneKind, SpawnOptions, Workspace};
 use crate::workspace::chrome;
 use crate::workspace::dropdown::{Dropdown, DropdownEvent, DropdownItem};
+use crate::workspace::effort_picker::{self, EffortPicker};
 use crate::workspace::layout::PaneRect;
 use crate::workspace::models::{self, ModelCatalog, STALE_AFTER, SharedCatalog};
 use crate::workspace::theme::{StudioPalette, StudioProfile};
@@ -27,13 +28,20 @@ pub struct ModelChoice {
     pub model: String,
 }
 
+/// Gap between the effort pill and the model pill.
+const PILL_GAP: f32 = 6.0;
+
 pub struct ModelPicker {
     pub catalog: SharedCatalog,
     pub dropdown: Dropdown,
+    /// Reasoning effort pill + dropdown, drawn directly left of the model pill.
+    pub effort: EffortPicker,
     /// Pill rect from the last frame.
     pub pill: Option<PaneRect>,
     seen_generation: u64,
     cursor: (f32, f32),
+    /// Cached pill label keyed by (provider, model, catalog generation).
+    label_cache: Option<(Option<String>, Option<String>, u64, String)>,
 }
 
 impl Default for ModelPicker {
@@ -45,23 +53,69 @@ impl Default for ModelPicker {
         }
         let mut dropdown = Dropdown::new("Search models...");
         dropdown.empty_hint = "Loading models...".into();
-        Self { catalog, dropdown, pill: None, seen_generation: 0, cursor: (0.0, 0.0) }
+        Self {
+            catalog,
+            dropdown,
+            effort: EffortPicker::default(),
+            pill: None,
+            seen_generation: 0,
+            cursor: (0.0, 0.0),
+            label_cache: None,
+        }
     }
 }
 
 /// Text shown in the pill.
 pub fn pill_label(provider: Option<&str>, model: Option<&str>, cat: &ModelCatalog) -> String {
     let provider_label = |id: &str| {
-        cat.provider(id).map(|p| short_provider(&p.label)).unwrap_or_else(|| id.to_string())
+        cat.provider(id).map(|p| short_provider(&p.label)).unwrap_or_else(|| friendly_provider(id))
     };
+    let with = |p: String, m: &str| format!("{p} \u{b7} {}", short_model(&p, m));
     match (provider, model) {
-        (Some(p), Some(m)) => format!("{} \u{b7} {m}", provider_label(p)),
+        (Some(p), Some(m)) => with(provider_label(p), m),
         (None, Some(m)) => match cat.provider_for_model(m, None) {
-            Some(p) => format!("{} \u{b7} {m}", provider_label(p)),
+            Some(p) => with(provider_label(p), m),
             None => m.to_string(),
         },
         (Some(p), None) => format!("{} \u{b7} default", provider_label(p)),
         (None, None) => "Model \u{b7} default".to_string(),
+    }
+}
+
+/// Friendly name for a provider id when the catalog does not know it yet.
+pub fn friendly_provider(id: &str) -> String {
+    let base = id.strip_suffix("-oauth").or_else(|| id.strip_suffix("-api")).unwrap_or(id);
+    match base {
+        "claude" | "anthropic" => "Claude".into(),
+        "openai" | "codex" => "OpenAI".into(),
+        "openrouter" => "OpenRouter".into(),
+        "opencode-go" => "OpenCode Go".into(),
+        "opencode" => "OpenCode".into(),
+        "antigravity" => "Antigravity".into(),
+        "gemini" | "google" => "Gemini".into(),
+        "copilot" | "github-copilot" => "Copilot".into(),
+        "cursor" => "Cursor".into(),
+        "xai" | "grok" => "xAI".into(),
+        other => other
+            .split(['-', '_'])
+            .filter(|w| !w.is_empty())
+            .map(|w| {
+                let mut c = w.chars();
+                c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_default()
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+    }
+}
+
+/// Drop a model prefix that repeats the provider name (`Claude` + `claude-opus-5` -> `opus-5`).
+fn short_model<'a>(provider_label: &str, model: &'a str) -> &'a str {
+    let n = provider_label.len();
+    match model.get(..n) {
+        Some(head) if n > 0 && head.eq_ignore_ascii_case(provider_label) => {
+            model[n..].strip_prefix(['-', '/', ':']).filter(|r| !r.is_empty()).unwrap_or(model)
+        },
+        _ => model,
     }
 }
 
@@ -112,7 +166,7 @@ pub fn model_command(model: &str) -> Vec<u8> {
 
 impl ModelPicker {
     pub fn is_open(&self) -> bool {
-        self.dropdown.open
+        self.dropdown.open || self.effort.is_open()
     }
 
     /// Restore the persisted choice into spawn defaults.
@@ -137,6 +191,7 @@ impl ModelPicker {
             self.dropdown.close();
             return;
         }
+        self.effort.dropdown.close();
         // Retry quickly after failures, otherwise refresh every few minutes.
         let max_age = if models::lock(&self.catalog).last_error.is_some() {
             Duration::from_secs(15)
@@ -152,11 +207,25 @@ impl ModelPicker {
         self.dropdown.open_with(items);
     }
 
-    /// Width to reserve in the top bar for the pill.
-    pub fn desired_width(&self, provider: Option<&str>, model: Option<&str>, cw: f32) -> f32 {
-        let label = pill_label(provider, model, &models::lock(&self.catalog));
-        let chars = label.chars().count().min(40) + 2;
-        (chars as f32 * cw.max(1.0) + 16.0).round()
+    /// Pill label, rebuilt only when the inputs or the catalog change.
+    fn cached_label(&mut self, provider: Option<&str>, model: Option<&str>) -> (&str, bool) {
+        let cat = models::lock(&self.catalog);
+        let (generation, loading) = (cat.generation, cat.loading);
+        let fresh = matches!(&self.label_cache, Some((p, m, g, _))
+            if p.as_deref() == provider && m.as_deref() == model && *g == generation);
+        if !fresh {
+            let label = pill_label(provider, model, &cat);
+            self.label_cache =
+                Some((provider.map(str::to_string), model.map(str::to_string), generation, label));
+        }
+        drop(cat);
+        (self.label_cache.as_ref().map_or("", |(.., l)| l.as_str()), loading)
+    }
+
+    /// Width to reserve in the top bar for the effort + model pills.
+    pub fn desired_width(&mut self, provider: Option<&str>, model: Option<&str>, cw: f32) -> f32 {
+        let chars = self.cached_label(provider, model).0.chars().count().min(40) + 2;
+        (chars as f32 * cw.max(1.0) + 16.0).round() + PILL_GAP + EffortPicker::desired_width(cw)
     }
 
     /// Draw the pill into `slot` (top bar). Call [`Self::build_popup`] last in the frame.
@@ -168,26 +237,29 @@ impl ModelPicker {
         provider: Option<&str>,
         model: Option<&str>,
         cw: f32,
+        ch: f32,
         pal: &StudioPalette,
         rects: &mut Vec<OverlayRect>,
         text: &mut Vec<OverlayTextLine>,
     ) {
-        let (label, loading) = {
+        {
             let cat = models::lock(&self.catalog);
             if self.dropdown.open && cat.generation != self.seen_generation {
                 self.dropdown.set_items(build_items(&cat, provider, model));
                 self.dropdown.empty_hint = Self::empty_hint(&cat);
             }
             self.seen_generation = cat.generation;
-            (pill_label(provider, model, &cat), cat.loading)
-        };
+        }
+        let (label, loading) = self.cached_label(provider, model);
 
         let cw1 = cw.max(1.0);
         let pad = 8.0;
-        let arrow = if self.dropdown.open { "^" } else { "v" };
-        let max_chars = (((slot.width - pad * 2.0) / cw1).floor() as usize).saturating_sub(2);
+        // The fixed-width effort pill takes the left part of the slot.
+        let model_room = slot.width - EffortPicker::desired_width(cw) - PILL_GAP;
+        let max_chars = (((model_room - pad * 2.0) / cw1).floor() as usize).saturating_sub(2);
         if max_chars < 4 {
             self.pill = None;
+            self.effort.pill = None;
             return;
         }
         let mut shown: String = label.chars().take(max_chars).collect();
@@ -195,7 +267,8 @@ impl ModelPicker {
             shown.pop();
             shown.push('~');
         }
-        let w = ((shown.chars().count() + 2) as f32 * cw1 + pad * 2.0).round().min(slot.width);
+        let arrow = if self.dropdown.open { "^" } else { "v" };
+        let w = ((shown.chars().count() + 2) as f32 * cw1 + pad * 2.0).round().min(model_room);
         let pill = PaneRect::new((slot.x + slot.width - w).round(), slot.y, w, slot.height);
         let hovered = pill.contains(self.cursor.0, self.cursor.1);
         let bg = if self.dropdown.open || hovered { pal.pill_active_bg } else { pal.pill_bg };
@@ -216,6 +289,10 @@ impl ModelPicker {
             bg,
         });
         self.pill = Some(pill);
+
+        // Effort pill directly left of the model pill.
+        let current = effort_picker::current_effort(self.effort.picked, provider);
+        self.effort.build(pill.x - PILL_GAP, slot, text_y, current, cw, ch, pal, rects, text);
     }
 
     /// Draw the open dropdown on top of everything already in `rects`/`text`.
@@ -233,20 +310,50 @@ impl ModelPicker {
         rects: &mut Vec<OverlayRect>,
         text: &mut Vec<OverlayTextLine>,
     ) {
-        let Some(pill) = self.pill.filter(|_| self.dropdown.open) else {
-            if self.pill.is_none() {
-                self.dropdown.close();
-            }
+        if self.pill.is_none() {
+            self.dropdown.close();
+        }
+        if self.effort.pill.is_none() {
+            self.effort.dropdown.close();
+        }
+        // Only one popup is ever open; pick whichever it is.
+        let (dropdown, anchor) = if self.dropdown.open {
+            (&mut self.dropdown, self.pill)
+        } else if self.effort.dropdown.open {
+            (&mut self.effort.dropdown, self.effort.pill)
+        } else {
             return;
         };
+        let Some(anchor) = anchor else { return };
         let mut popup_text = Vec::new();
-        self.dropdown.build(pill, win_w, win_h, cw, ch, pal, rects, &mut popup_text);
-        let b = self.dropdown.bounds;
+        dropdown.build(anchor, win_w, win_h, cw, ch, pal, rects, &mut popup_text);
+        let b = dropdown.bounds;
         text.retain(|t| {
             let w = t.text.chars().count() as f32 * cw;
             t.y + ch <= b.y - 1.0 || t.y >= b.y + b.height + 3.0 || t.x + w <= b.x - 1.0 || t.x >= b.x + b.width + 2.0
         });
         text.extend(popup_text);
+    }
+
+    /// Left press on the effort pill/dropdown. `(consumed, picked level)`.
+    pub fn handle_effort_click(&mut self, px: f32, py: f32, provider: Option<&str>) -> (bool, Option<String>) {
+        if self.effort.pill.is_some_and(|p| p.contains(px, py)) && !self.effort.is_open() {
+            self.dropdown.close();
+        }
+        // Model pill while the effort list is open: switch menus instead of only dismissing.
+        if self.effort.is_open() && self.pill.is_some_and(|p| p.contains(px, py)) {
+            self.effort.dropdown.close();
+            return (false, None);
+        }
+        let current = effort_picker::current_effort(self.effort.picked, provider);
+        self.effort.handle_click(px, py, provider, current)
+    }
+
+    /// Open/close the effort dropdown (closes the model dropdown).
+    pub fn toggle_effort(&mut self, provider: Option<&str>) {
+        self.dropdown.close();
+        let current = effort_picker::current_effort(self.effort.picked, provider);
+        self.effort.toggle(provider, current);
     }
 
     /// Left press. `Some(choice)` when a model was picked. `consumed` tells whether to stop.
@@ -289,11 +396,15 @@ impl ModelPicker {
         self.cursor = (px, py);
         let is_hover = self.pill.is_some_and(|p| p.contains(px, py));
         let row = self.dropdown.handle_hover(px, py);
-        row || was_hover != is_hover || (self.dropdown.open && self.dropdown.bounds.contains(px, py))
+        let effort = self.effort.handle_cursor_moved(px, py);
+        row || effort || was_hover != is_hover
     }
 
     /// Wheel while hovering the dropdown.
     pub fn handle_scroll(&mut self, lines: isize) -> bool {
+        if self.effort.is_open() {
+            return self.effort.handle_scroll(lines);
+        }
         if !self.dropdown.open {
             return false;
         }
@@ -305,8 +416,16 @@ impl ModelPicker {
 
 /// Spawn defaults seeded from the persisted model choice in `studio.toml`.
 pub fn spawn_defaults_from_profile() -> SpawnOptions {
-    let (provider, model) = ModelPicker::restore_from_profile(&StudioProfile::load_or_default());
-    SpawnOptions { provider, model, ..Default::default() }
+    let profile = StudioProfile::load_or_default();
+    let (provider, model) = ModelPicker::restore_from_profile(&profile);
+    // Only an explicit pick overrides jcode's own config for new panes.
+    let env = profile
+        .last_effort
+        .as_deref()
+        .and_then(effort_picker::normalize)
+        .map(|l| effort_picker::spawn_env(l).into_iter().collect())
+        .unwrap_or_default();
+    SpawnOptions { provider, model, env, ..Default::default() }
 }
 
 /// Workspace glue: keeps the hooks in `workspace/mod.rs` to one-liners.
@@ -338,6 +457,7 @@ impl Workspace {
     ) {
         let Some(slot) = self.tab_bar.right_slot().filter(|s| s.width > 0.0) else {
             self.model_picker.pill = None;
+            self.model_picker.effort.pill = None;
             return;
         };
         let text_y = (slot.y + (slot.height - ch) * 0.5).round();
@@ -347,6 +467,7 @@ impl Workspace {
             self.spawn_defaults.provider.as_deref(),
             self.spawn_defaults.model.as_deref(),
             cw,
+            ch,
             pal,
             &mut overlay.rects,
             &mut overlay.text,
@@ -382,10 +503,43 @@ impl Workspace {
         self.model_picker.toggle(provider.as_deref(), model.as_deref(), wake);
     }
 
+    /// Open or close the effort dropdown (keyboard shortcut).
+    pub fn toggle_effort_picker(&mut self) {
+        let provider = self.spawn_defaults.provider.clone();
+        self.model_picker.toggle_effort(provider.as_deref());
+    }
+
+    /// Apply a picked effort: the focused jcode pane switches via `/effort`, new panes get the
+    /// env override, and it is persisted.
+    pub fn apply_effort_choice(&mut self, level: &str) {
+        let Some(level) = effort_picker::normalize(level) else { return };
+        self.model_picker.effort.picked = Some(level);
+        self.profile.last_effort = Some(level.to_string());
+        self.spawn_defaults.env.retain(|k, _| {
+            k != effort_picker::ANTHROPIC_ENV && k != effort_picker::OPENAI_ENV
+        });
+        self.spawn_defaults.env.extend(effort_picker::spawn_env(level));
+        let mut on_disk = StudioProfile::load_or_default();
+        on_disk.last_effort = Some(level.to_string());
+        if let Err(err) = on_disk.save() {
+            log::warn!("failed to persist effort choice: {err}");
+        }
+        if let Some(tp) = self.active_terminal_pane_mut() {
+            let _ = tp.notifier.0.send(Msg::Input(effort_picker::effort_command(level).into()));
+        }
+    }
+
     /// Mouse press hook. Returns true when the picker consumed the click.
     pub fn model_picker_click(&mut self, px: f32, py: f32) -> bool {
-        let wake = self.wake_proxy();
         let provider = self.spawn_defaults.provider.clone();
+        let (consumed, level) = self.model_picker.handle_effort_click(px, py, provider.as_deref());
+        if let Some(level) = level {
+            self.apply_effort_choice(&level);
+        }
+        if consumed {
+            return true;
+        }
+        let wake = self.wake_proxy();
         let model = self.spawn_defaults.model.clone();
         let (consumed, choice) =
             self.model_picker.handle_click(px, py, provider.as_deref(), model.as_deref(), wake);
@@ -399,6 +553,17 @@ impl Workspace {
     pub fn model_picker_key(&mut self, key: &Key, mods: &ModifiersState) -> bool {
         if !self.model_picker.is_open() {
             return false;
+        }
+        if self.model_picker.effort.is_open() {
+            return match self.model_picker.effort.handle_key(key, mods.control_key() || mods.alt_key()) {
+                None => false,
+                Some(level) => {
+                    if let Some(level) = level {
+                        self.apply_effort_choice(&level);
+                    }
+                    true
+                },
+            };
         }
         match self.model_picker.handle_key(key, mods.control_key() || mods.alt_key()) {
             None => false,
@@ -476,6 +641,11 @@ mod tests {
         assert_eq!(pill_label(Some("claude"), Some("sonnet"), &c), "Claude \u{b7} sonnet");
         assert_eq!(pill_label(None, Some("gemini"), &c), "Antigravity \u{b7} gemini");
         assert_eq!(pill_label(None, None, &c), "Model \u{b7} default");
+        assert_eq!(pill_label(Some("claude"), Some("claude-opus-5-5"), &c), "Claude \u{b7} opus-5-5");
+        assert_eq!(pill_label(Some("openai-oauth"), Some("gpt-6"), &c), "OpenAI \u{b7} gpt-6");
+        assert_eq!(friendly_provider("claude-oauth"), "Claude");
+        assert_eq!(friendly_provider("my-custom_provider"), "My Custom Provider");
+        assert_eq!(short_model("Claude", "claude"), "claude");
         let items = build_items(&c, Some("claude"), Some("sonnet"));
         assert_eq!(items.len(), 5);
         assert!(matches!(&items[2], DropdownItem::Option { selected: true, .. }));
@@ -486,5 +656,40 @@ mod tests {
             Some(ModelChoice { provider: "antigravity".into(), model: "gemini".into() })
         );
         assert_eq!(model_command("gpt-6"), b"/model gpt-6\r".to_vec());
+    }
+
+    #[test]
+    fn only_one_dropdown_open() {
+        let pal = StudioProfile::default().palette();
+        let catalog: SharedCatalog = Default::default();
+        // Opening the model list may refresh the catalog; a recent attempt means no jcode runs.
+        models::lock(&catalog).last_attempt = Some(std::time::Instant::now());
+        let mut p = ModelPicker {
+            catalog,
+            dropdown: Dropdown::new("Search models..."),
+            effort: EffortPicker::default(),
+            pill: None,
+            seen_generation: 0,
+            cursor: (0.0, 0.0),
+            label_cache: None,
+        };
+        let (mut r, mut t) = (Vec::new(), Vec::new());
+        let slot = PaneRect::new(600.0, 4.0, 400.0, 24.0);
+        p.build(slot, 8.0, Some("claude"), Some("opus"), 8.0, 16.0, &pal, &mut r, &mut t);
+        let (model_pill, effort_pill) = (p.pill.unwrap(), p.effort.pill.unwrap());
+        assert!(effort_pill.x + effort_pill.width <= model_pill.x, "effort pill sits left of model");
+
+        p.toggle_effort(Some("claude"));
+        assert!(p.effort.is_open() && !p.dropdown.open);
+        // Clicking the model pill while effort is open switches menus.
+        let (mx, my) = model_pill.center();
+        assert_eq!(p.handle_effort_click(mx, my, Some("claude")), (false, None));
+        p.handle_click(mx, my, Some("claude"), Some("opus"), None);
+        assert!(p.dropdown.open && !p.effort.is_open());
+        // And the effort pill closes the model menu.
+        let (ex, ey) = effort_pill.center();
+        assert_eq!(p.handle_effort_click(ex, ey, Some("claude")), (true, None));
+        assert!(p.effort.is_open() && !p.dropdown.open);
+        assert!(p.is_open());
     }
 }

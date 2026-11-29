@@ -34,6 +34,7 @@ use crate::workspace::theme::StudioProfile;
 
 pub mod chrome;
 pub mod dropdown;
+pub mod effort_picker;
 pub mod info_pane;
 pub mod layout;
 pub mod model_picker;
@@ -142,6 +143,7 @@ impl Pane {
             pty_config.working_directory = Some(cwd.clone());
         }
         let args = spawn.jcode_args();
+        pty_config.env.extend(spawn.env.iter().map(|(k, v)| (k.clone(), v.clone())));
         if !args.is_empty() {
             if let Some(shell) = pty_config.shell.take() {
                 pty_config.shell = Some(shell.with_extra_args(args));
@@ -220,6 +222,8 @@ pub struct SpawnOptions {
     pub provider: Option<String>,
     /// Additional raw jcode arguments (e.g. `--resume <id>`).
     pub extra_args: Vec<String>,
+    /// Extra environment for the jcode process (e.g. reasoning effort overrides).
+    pub env: std::collections::BTreeMap<String, String>,
 }
 
 impl SpawnOptions {
@@ -1427,6 +1431,10 @@ impl Workspace {
                 },
                 Key::Character(c) if c.eq_ignore_ascii_case("m") => {
                     self.toggle_model_picker();
+                    return WorkspaceInputResult::Consumed;
+                },
+                Key::Character(c) if c.eq_ignore_ascii_case("e") => {
+                    self.toggle_effort_picker();
                     return WorkspaceInputResult::Consumed;
                 },
                 Key::Character(c) if c.eq_ignore_ascii_case("b") => {

@@ -312,6 +312,9 @@ pub struct StudioProfile {
     /// Model last picked in the model dropdown (`jcode -m`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_model: Option<String>,
+    /// Reasoning effort last picked in the effort dropdown (`/effort <level>`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_effort: Option<String>,
 }
 
 impl Default for StudioProfile {
@@ -328,6 +331,7 @@ impl Default for StudioProfile {
             opacity: 1.0,
             last_provider: None,
             last_model: None,
+            last_effort: None,
         }
     }
 }

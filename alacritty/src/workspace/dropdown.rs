@@ -7,6 +7,7 @@
 use winit::keyboard::{Key, NamedKey};
 
 use crate::display::{OverlayRect, OverlayTextLine};
+use crate::workspace::chrome;
 use crate::workspace::layout::PaneRect;
 use crate::workspace::theme::StudioPalette;
 
@@ -51,6 +52,10 @@ pub struct Dropdown {
     pub placeholder: String,
     /// Status line shown when there are no visible options (e.g. "Loading...").
     pub empty_hint: String,
+    /// Show the search row and filter on typed text.
+    pub searchable: bool,
+    /// Minimum panel width in cells.
+    pub min_chars: usize,
     items: Vec<DropdownItem>,
     /// Indices into `items` that pass the filter (headers included).
     visible: Vec<usize>,
@@ -71,6 +76,8 @@ impl Default for Dropdown {
             filter: String::new(),
             placeholder: String::new(),
             empty_hint: String::new(),
+            searchable: true,
+            min_chars: 24,
             items: Vec::new(),
             visible: Vec::new(),
             cursor: None,
@@ -235,6 +242,8 @@ impl Dropdown {
             Key::Named(NamedKey::PageDown) => self.move_cursor(page),
             Key::Named(NamedKey::Home) => self.move_cursor(isize::MIN / 2),
             Key::Named(NamedKey::End) => self.move_cursor(isize::MAX / 2),
+            Key::Named(NamedKey::Backspace) | Key::Named(NamedKey::Space) | Key::Character(_)
+                if !self.searchable => {},
             Key::Named(NamedKey::Backspace) => {
                 if ctrl_or_alt {
                     self.filter.clear();
@@ -330,17 +339,22 @@ impl Dropdown {
             })
             .max()
             .unwrap_or(0)
-            .max(self.placeholder.chars().count() + 2)
-            .clamp(24, 56);
+            .max(if self.searchable { self.placeholder.chars().count() + 2 } else { 0 })
+            .clamp(self.min_chars, 56);
         let width = ((longest as f32 + 3.0) * cw + pad * 2.0).round().min(win_w - 16.0).max(80.0);
         let x = anchor.x.min(win_w - width - 8.0).max(8.0).round();
         let y = (anchor.y + anchor.height + 4.0).round();
-        let search_h = row_h + 4.0;
+        let search_h = if self.searchable { row_h + 4.0 } else { 0.0 };
         let avail = (win_h - y - 12.0 - search_h - 8.0).max(row_h);
         let page = ((avail / row_h).floor() as usize).clamp(1, 14);
-        self.last_page = page;
+        // Overflowing grouped lists pin the current group header in the first row.
+        let pinned = page > 2
+            && self.visible.len() > page
+            && self.visible.iter().any(|&i| !self.items[i].is_option());
+        self.last_page = page - pinned as usize;
         let shown = self.visible.len().clamp(1, page);
-        let height = (search_h + 1.0 + shown as f32 * row_h + 8.0).round();
+        let list_top = if self.searchable { search_h + 5.0 } else { 4.0 };
+        let height = (list_top + shown as f32 * row_h + 4.0).round();
         self.bounds = PaneRect::new(x, y, width, height);
 
         let bg = pal.sidebar_bg;
@@ -354,23 +368,25 @@ impl Dropdown {
 
         // Search row.
         let text_off = ((row_h - ch) * 0.5).round();
-        let sy = y + 2.0;
-        let (search_text, search_fg) = if self.filter.is_empty() {
-            (self.placeholder.clone(), pal.text_muted)
-        } else {
-            (format!("{}_", self.filter), pal.text_primary)
-        };
         let max_chars = ((width - pad * 2.0) / cw).floor().max(1.0) as usize;
-        text.push(OverlayTextLine {
-            x: x + pad,
-            y: sy + text_off + 2.0,
-            text: clip(&search_text, max_chars),
-            fg: search_fg,
-            bg,
-        });
-        push_rect(rects, PaneRect::new(x, y + search_h, width, 1.0), pal.border, 1.0);
+        if self.searchable {
+            let sy = y + 2.0;
+            let (search_text, search_fg) = if self.filter.is_empty() {
+                (self.placeholder.clone(), pal.text_muted)
+            } else {
+                (format!("{}_", self.filter), pal.text_primary)
+            };
+            text.push(OverlayTextLine {
+                x: x + pad,
+                y: sy + text_off + 2.0,
+                text: clip(&search_text, max_chars),
+                fg: search_fg,
+                bg,
+            });
+            push_rect(rects, PaneRect::new(x, y + search_h, width, 1.0), pal.border, 1.0);
+        }
 
-        let list_y = y + search_h + 5.0;
+        let list_y = y + list_top;
         if self.visible.is_empty() {
             text.push(OverlayTextLine {
                 x: x + pad,
@@ -382,18 +398,27 @@ impl Dropdown {
             return;
         }
 
-        let max_scroll = self.visible.len().saturating_sub(page);
+        let body_page = self.last_page;
+        let max_scroll = self.visible.len().saturating_sub(body_page);
         self.scroll = self.scroll.min(max_scroll);
-        for (row, v) in (self.scroll..self.visible.len()).take(page).enumerate() {
+        let (sticky, body_start) = if pinned { self.pinned_header(self.scroll) } else { (None, self.scroll) };
+        let rows = sticky.into_iter().chain(body_start..self.visible.len()).take(page);
+        let header_fg = chrome::mix(pal.text_muted, bg, 0.2);
+        for (row, v) in rows.enumerate() {
             let ry = list_y + row as f32 * row_h;
             let r = PaneRect::new(x + 4.0, ry, width - 8.0, row_h);
             match &self.items[self.visible[v]] {
                 DropdownItem::Header(label) => {
+                    // Section label: hairline above (except first row), muted small caps text
+                    // sitting low in the row so it reads as belonging to the group below.
+                    if row > 0 {
+                        push_rect(rects, PaneRect::new(x + pad, ry + 2.0, width - pad * 2.0, 1.0), pal.border, 1.0);
+                    }
                     text.push(OverlayTextLine {
                         x: x + pad,
-                        y: ry + text_off,
-                        text: clip(&label.to_uppercase(), max_chars),
-                        fg: pal.text_muted,
+                        y: (ry + text_off + 2.0).round(),
+                        text: clip(&small_caps(label), max_chars),
+                        fg: header_fg,
                         bg,
                     });
                 },
@@ -436,12 +461,31 @@ impl Dropdown {
         // Scrollbar thumb.
         if self.visible.len() > page {
             let track_h = shown as f32 * row_h;
-            let thumb_h = (track_h * page as f32 / self.visible.len() as f32).max(12.0);
+            let thumb_h = (track_h * body_page as f32 / self.visible.len() as f32).max(12.0);
             let t = self.scroll as f32 / max_scroll.max(1) as f32;
             let ty = list_y + (track_h - thumb_h) * t;
             push_rect(rects, PaneRect::new(x + width - 4.0, ty, 2.0, thumb_h), pal.border_focus, 1.0);
         }
     }
+}
+
+impl Dropdown {
+    /// Pinned header (index in `visible`) for the list scrolled to `scroll`, and the first body
+    /// row. A header at `scroll` itself becomes the pinned row.
+    fn pinned_header(&self, scroll: usize) -> (Option<usize>, usize) {
+        match self.visible.get(scroll) {
+            Some(&i) if !self.items[i].is_option() => (Some(scroll), scroll + 1),
+            Some(_) => {
+                ((0..scroll).rev().find(|&v| !self.items[self.visible[v]].is_option()), scroll)
+            },
+            None => (None, scroll),
+        }
+    }
+}
+
+/// Section label style: uppercase with letter spacing for long-ish labels.
+fn small_caps(label: &str) -> String {
+    label.to_uppercase()
 }
 
 fn clip(s: &str, max: usize) -> String {
@@ -515,5 +559,46 @@ mod tests {
         d.open_with(sample());
         d.build(PaneRect::new(100.0, 4.0, 80.0, 20.0), 1200.0, 800.0, 8.0, 16.0, &pal, &mut r, &mut t);
         assert_eq!(d.handle_click(5.0, 790.0), DropdownEvent::Closed);
+    }
+
+    fn long_grouped() -> Vec<DropdownItem> {
+        let mut items = Vec::new();
+        for g in ["Anthropic/Claude", "OpenAI"] {
+            items.push(DropdownItem::Header(g.into()));
+            for i in 0..20 {
+                items.push(DropdownItem::option(format!("{g}-{i}"), format!("{g}:{i}"), g == "OpenAI" && i == 15));
+            }
+        }
+        items
+    }
+
+    #[test]
+    fn headers_render_when_scrolled_into_a_group() {
+        let pal = crate::workspace::theme::StudioProfile::default().palette();
+        let mut d = Dropdown::new("Search");
+        d.open_with(long_grouped());
+        let (mut r, mut t) = (Vec::new(), Vec::new());
+        // Build twice: the first build learns the page size, open_with centers the selection.
+        d.build(PaneRect::new(100.0, 4.0, 80.0, 20.0), 1200.0, 800.0, 8.0, 16.0, &pal, &mut r, &mut t);
+        d.open_with(long_grouped());
+        t.clear();
+        d.build(PaneRect::new(100.0, 4.0, 80.0, 20.0), 1200.0, 800.0, 8.0, 16.0, &pal, &mut r, &mut t);
+        assert!(d.scroll > 21, "scrolled past the second header");
+        assert!(t.iter().any(|l| l.text == "OPENAI"), "pinned group header is drawn");
+        // Pinned header takes a row: clickable rows = page - 1, all options.
+        assert_eq!(d.rows.len(), d.last_page);
+        assert_eq!(d.cursor_value().as_deref(), Some("OpenAI:15"));
+        let selected_drawn = d.rows.iter().any(|&(_, v)| v == d.cursor.unwrap());
+        assert!(selected_drawn, "selected row visible below the pinned header");
+    }
+
+    #[test]
+    fn non_searchable_ignores_typing() {
+        let mut d = Dropdown::new("");
+        d.searchable = false;
+        d.open_with(sample());
+        d.handle_key(&Key::Character("gpt".into()), false);
+        assert!(d.filter.is_empty());
+        assert_eq!(d.visible_items().count(), 5);
     }
 }
