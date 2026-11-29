@@ -26,7 +26,7 @@ impl InfoKind {
             Self::Sessions => "Sessions",
             Self::Tasks => "Tasks",
             Self::Graphics => "Images",
-            Self::Customize => "Customize",
+            Self::Customize => "Settings",
             Self::Diagnostics => "Diagnostics",
         }
     }
@@ -298,8 +298,8 @@ impl InfoPane {
             InfoKind::Customize => {
                 let p = &ctx.profile;
                 let items = [
-                    ("Theme Preset", p.theme.name().to_string(), "Cycle Onyx Black / T3 Obsidian / Midnight / Emerald / Ember / Daylight", "custom:theme"),
-                    ("Accent Color", p.accent.label().to_string(), "Cycle accent highlight (Theme / Indigo / Cyan / Mint / Amber / Rose)", "custom:accent"),
+                    ("Theme Preset", p.theme.name().to_string(), "Cycle T3 Code / Onyx Black / T3 Obsidian / Midnight / Emerald / Ember / Daylight", "custom:theme"),
+                    ("Accent Color", p.accent.label().to_string(), "Cycle accent highlight (Theme / Indigo / Cyan / Mint / Amber / Rose / Violet / Pink)", "custom:accent"),
                     ("Font Size (+)", format!("{:.2} pt", p.font_size_px), "Increase workspace & terminal font size by 0.75 pt", "custom:font_up"),
                     ("Font Size (-)", format!("{:.2} pt", p.font_size_px), "Decrease workspace & terminal font size by 0.75 pt", "custom:font_down"),
                     ("Left Sidebar", on_off(p.show_sidebar).to_string(), "Show/hide the T3-style session & view navigation rail", "custom:sidebar"),
@@ -471,8 +471,8 @@ impl InfoPane {
     ) {
         let bg = pal.pane_bg;
         let fg = pal.text_primary;
-        let accent = if focused { pal.accent } else { pal.accent_alt };
-        let header_bg = pal.pane_header_bg;
+        let accent = if focused { pal.accent } else { pal.text_muted };
+        let header_bg = pal.pane_bg;
         let sel_bg = pal.pill_active_bg;
 
         rects.push(OverlayRect {
@@ -490,46 +490,49 @@ impl InfoPane {
             return;
         }
 
-        // Row 0: View sub-bar + controls.
-        rects.push(OverlayRect {
-            x: rect.x,
-            y: rect.y,
-            width: rect.width,
-            height: cell_h,
-            color: header_bg,
-            alpha: 1.0,
-        });
+        // Row 0: view title (primary) + faint key hints.
         let sort_name = self.columns.get(self.sort_col).copied().unwrap_or("-");
-        let title_line = if self.kind == InfoKind::Customize {
-            format!(
-                " [Customize Studio] Enter/Click apply | [k] Switch View{}",
-                if self.status_hint.is_empty() { String::new() } else { format!(" | {}", self.status_hint) }
-            )
+        let title = if self.kind == InfoKind::Customize { "Settings" } else { self.kind.title() };
+        let hints = if self.kind == InfoKind::Customize {
+            "Click or Enter to apply  \u{00b7}  k switch view".to_string()
         } else {
             format!(
-                " [{}] Sort: {} {} | [k] View | [s] Col | [r] Order | [Enter] Open{}",
-                self.kind.title(),
+                "Sorted by {} {}  \u{00b7}  k view  s column  r order  Enter open",
                 sort_name,
-                self.sort_order.arrow(),
-                if self.status_hint.is_empty() { String::new() } else { format!(" | {}", self.status_hint) }
+                self.sort_order.arrow()
             )
         };
+        let hints = if self.status_hint.is_empty() {
+            hints
+        } else {
+            format!("{}  \u{00b7}  {hints}", self.status_hint)
+        };
+        let title_chars = title.chars().count() + 1;
         text.push(OverlayTextLine {
             x: rect.x,
             y: rect.y,
-            text: truncate_chars(&title_line, max_cols),
-            fg: accent,
+            text: truncate_chars(&format!(" {title}"), max_cols),
+            fg: if focused { fg } else { pal.text_muted },
             bg: header_bg,
         });
+        if max_cols > title_chars + 4 {
+            text.push(OverlayTextLine {
+                x: rect.x + ((title_chars + 3) as f32 * cell_w).round(),
+                y: rect.y,
+                text: truncate_chars(&hints, max_cols - title_chars - 3),
+                fg: pal.text_faint(),
+                bg: header_bg,
+            });
+        }
 
-        // Row 1: Column headers.
-        let col_header_bg = pal.sidebar_bg;
+        // Row 1: column headers, muted, with a hairline beneath.
+        let col_header_bg = bg;
         rects.push(OverlayRect {
             x: rect.x,
-            y: rect.y + cell_h,
+            y: rect.y + 2.0 * cell_h - 1.0,
             width: rect.width,
-            height: cell_h,
-            color: col_header_bg,
+            height: 1.0,
+            color: pal.border,
             alpha: 1.0,
         });
         let mut header_str = String::from(" ");
@@ -568,16 +571,21 @@ impl InfoPane {
             let is_sel = list_idx == self.selected;
             let row_bg = if is_sel { sel_bg } else { bg };
             if is_sel {
+                crate::workspace::chrome::rounded_rect(
+                    rects,
+                    PaneRect::new(rect.x, y, rect.width, cell_h),
+                    row_bg,
+                );
                 rects.push(OverlayRect {
                     x: rect.x,
-                    y,
-                    width: rect.width,
-                    height: cell_h,
-                    color: row_bg,
+                    y: y + 3.0,
+                    width: 2.0,
+                    height: (cell_h - 6.0).max(1.0),
+                    color: accent,
                     alpha: 1.0,
                 });
             }
-            let mut line = String::from(if is_sel { "> " } else { "  " });
+            let mut line = String::from("  ");
             for (i, cell) in row.cells.iter().enumerate() {
                 let w = self.col_widths.get(i).copied().unwrap_or(16);
                 line.push_str(&pad_clip(cell, w));
@@ -587,7 +595,7 @@ impl InfoPane {
                 x: rect.x,
                 y,
                 text: truncate_chars(&line, max_cols),
-                fg: if is_sel { pal.accent } else { fg },
+                fg: if is_sel { fg } else { pal.text_primary * 0.85 + pal.pane_bg * 0.15 },
                 bg: row_bg,
             });
         }

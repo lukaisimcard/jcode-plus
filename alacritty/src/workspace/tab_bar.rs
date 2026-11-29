@@ -1,6 +1,9 @@
-//! Minimal studio top bar & workspace tabs rendered via WorkspaceRenderOverlay.
+//! Minimal t3code-style top bar: sidebar toggle, `project / thread` breadcrumb, optional
+//! workspace chips, a reserved right-side slot (model picker pill), and subtle actions.
 
+use crate::display::color::Rgb;
 use crate::display::{OverlayRect, OverlayTextLine};
+use crate::workspace::chrome::{ellipsize, is_hover, mix, rounded_rect, text_px};
 use crate::workspace::layout::PaneRect;
 use crate::workspace::theme::StudioPalette;
 
@@ -54,6 +57,20 @@ pub enum TabBarHit {
     DetachActive,
 }
 
+/// Per-frame inputs for [`TabBarLayout::build`].
+#[derive(Clone, Debug)]
+pub struct TabBarParams<'a> {
+    pub window_width: f32,
+    pub cell_w: f32,
+    pub cell_h: f32,
+    pub chips: &'a [TabChip<'a>],
+    pub sidebar_open: bool,
+    /// Project (folder) name shown as the first breadcrumb segment.
+    pub project: Option<&'a str>,
+    /// Current mouse position for hover backgrounds.
+    pub hover: Option<(f32, f32)>,
+}
+
 #[derive(Clone, Debug)]
 struct HitZone {
     rect: PaneRect,
@@ -64,186 +81,294 @@ struct HitZone {
 pub struct TabBarLayout {
     pub height_px: f32,
     zones: Vec<HitZone>,
+    /// Width requested for the right-side slot (model picker pill), 0 when unused.
+    reserved_right_w: f32,
+    /// Rect of the reserved right slot computed by the last `build`.
+    right_slot: Option<PaneRect>,
+    last_window_w: f32,
+    last_cell_h: f32,
 }
+
+/// Gap between the right window edge and the reserved slot.
+const EDGE_PAD: f32 = 8.0;
 
 impl TabBarLayout {
     pub fn height_for_cell(cell_h: f32) -> f32 {
-        (cell_h + 10.0).round().max(28.0)
+        (cell_h + 14.0).round().max(32.0)
     }
 
     pub fn hit_test(&self, px: f32, py: f32) -> Option<TabBarHit> {
         self.zones.iter().find(|z| z.rect.contains(px, py)).map(|z| z.hit)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Reserve `width` px at the far right of the bar (e.g. for the model picker pill).
+    ///
+    /// Call before [`Self::build`]; the reservation persists across frames until changed.
+    /// Returns the slot rect based on the last built geometry (exact after the next build,
+    /// see [`Self::right_slot`]).
+    pub fn reserve_right_slot(&mut self, width: f32) -> PaneRect {
+        self.reserved_right_w = width.max(0.0).round();
+        self.slot_rect(self.last_window_w, self.last_cell_h)
+    }
+
+    /// Rect of the reserved right slot from the last build, if any width is reserved.
+    pub fn right_slot(&self) -> Option<PaneRect> {
+        self.right_slot
+    }
+
+    fn pill_metrics(cell_h: f32) -> (f32, f32) {
+        let bar_h = Self::height_for_cell(cell_h);
+        let pill_h = (cell_h + 8.0).round().min(bar_h - 6.0);
+        let pill_y = ((bar_h - 1.0 - pill_h) * 0.5).round();
+        (pill_y, pill_h)
+    }
+
+    fn slot_rect(&self, window_width: f32, cell_h: f32) -> PaneRect {
+        let (pill_y, pill_h) = Self::pill_metrics(cell_h);
+        let w = self.reserved_right_w;
+        PaneRect::new((window_width - EDGE_PAD - w).round().max(0.0), pill_y, w, pill_h)
+    }
+
     pub fn build(
         &mut self,
-        window_width: f32,
-        cell_w: f32,
-        cell_h: f32,
-        chips: &[TabChip<'_>],
-        sort_mode: TabSortMode,
-        sidebar_open: bool,
+        p: &TabBarParams<'_>,
         pal: &StudioPalette,
         rects: &mut Vec<OverlayRect>,
         text: &mut Vec<OverlayTextLine>,
     ) {
         self.zones.clear();
-        let bar_h = Self::height_for_cell(cell_h);
+        let (win_w, cw, ch) = (p.window_width, p.cell_w.max(1.0), p.cell_h);
+        self.last_window_w = win_w;
+        self.last_cell_h = ch;
+        let bar_h = Self::height_for_cell(ch);
         self.height_px = bar_h;
-        let text_y = ((bar_h - cell_h) * 0.5).round().max(2.0);
-        let pill_y = 4.0;
-        let pill_h = (bar_h - 9.0).max(cell_h + 2.0);
+        let (pill_y, pill_h) = Self::pill_metrics(ch);
+        let text_y = (pill_y + (pill_h - ch) * 0.5).round();
+        let bg = pal.topbar_bg;
+        let hover_bg = mix(bg, pal.text_primary, if pal.is_light { 0.08 } else { 0.06 });
 
-        // Top studio header background + 1px hairline bottom border.
-        rects.push(OverlayRect {
-            x: 0.0,
-            y: 0.0,
-            width: window_width,
-            height: bar_h - 1.0,
-            color: pal.topbar_bg,
-            alpha: 1.0,
-        });
+        // Bar background + hairline bottom border.
+        rects.push(OverlayRect { x: 0.0, y: 0.0, width: win_w, height: bar_h - 1.0, color: bg, alpha: 1.0 });
         rects.push(OverlayRect {
             x: 0.0,
             y: bar_h - 1.0,
-            width: window_width,
+            width: win_w,
             height: 1.0,
             color: pal.border,
             alpha: 1.0,
         });
 
-        // Leftmost brand + sidebar toggle pill: crisp ASCII.
-        let brand_label = if sidebar_open { "< jcode+" } else { "> jcode+" };
-        let brand_pad = 8.0;
-        let brand_w = ((brand_label.len() as f32) * cell_w + brand_pad * 2.0).round();
-        let brand_bg = if sidebar_open { pal.pill_active_bg } else { pal.pill_bg };
-        let brand_rect = PaneRect::new(6.0, pill_y, brand_w, pill_h);
-        rects.push(OverlayRect {
-            x: brand_rect.x,
-            y: brand_rect.y,
-            width: brand_rect.width,
-            height: brand_rect.height,
-            color: brand_bg,
-            alpha: 1.0,
-        });
-        text.push(OverlayTextLine {
-            x: (brand_rect.x + brand_pad).round(),
-            y: text_y,
-            text: brand_label.to_string(),
-            fg: pal.text_primary,
-            bg: brand_bg,
-        });
-        self.zones.push(HitZone { rect: brand_rect, hit: TabBarHit::ToggleSidebar });
-
-        // Right-side minimal studio action controls.
-        let controls = [
-            ("Theme", TabBarHit::OpenCustomize, pal.text_muted),
-            ("-", TabBarHit::SplitDown, pal.text_muted),
-            ("|", TabBarHit::SplitRight, pal.text_muted),
-            ("+ New", TabBarHit::NewTerminalTab, pal.accent),
-        ];
-
-        let mut right_x = (window_width - 8.0).round();
-        let min_tabs_end = brand_rect.x + brand_rect.width + 10.0;
-        for (label, hit, fg) in controls {
-            let pad = 7.0;
-            let w = ((label.len() as f32) * cell_w + pad * 2.0).round();
-            if right_x - w < min_tabs_end + 48.0 {
-                break;
+        // Small helper: draw a ghost button (hover background only) and register it.
+        let ghost = |zones: &mut Vec<HitZone>,
+                         rects: &mut Vec<OverlayRect>,
+                         text: &mut Vec<OverlayTextLine>,
+                         r: PaneRect,
+                         label: &str,
+                         fg: Rgb,
+                         hit: TabBarHit| {
+            let hovered = is_hover(p.hover, r);
+            let fill = if hovered { hover_bg } else { bg };
+            if hovered {
+                rounded_rect(rects, r, fill);
             }
-            right_x -= w + 4.0;
-            let r = PaneRect::new(right_x, pill_y, w, pill_h);
-            let bg = if hit == TabBarHit::NewTerminalTab { pal.pill_bg } else { pal.topbar_bg };
-            rects.push(OverlayRect {
-                x: r.x,
-                y: r.y,
-                width: r.width,
-                height: r.height,
-                color: bg,
-                alpha: 1.0,
-            });
+            let lw = text_px(label.chars().count(), cw);
             text.push(OverlayTextLine {
-                x: (r.x + pad).round(),
+                x: (r.x + (r.width - lw) * 0.5).round(),
                 y: text_y,
                 text: label.to_string(),
-                fg,
-                bg,
+                fg: if hovered { pal.text_primary } else { fg },
+                bg: fill,
             });
-            self.zones.push(HitZone { rect: r, hit });
+            zones.push(HitZone { rect: r, hit });
+        };
+
+        // Left: sidebar toggle icon.
+        let toggle_w = (cw * 3.0).round().max(pill_h);
+        let toggle = PaneRect::new(6.0, pill_y, toggle_w, pill_h);
+        let toggle_fg = if p.sidebar_open { pal.text_muted } else { pal.text_primary };
+        ghost(&mut self.zones, rects, text, toggle, "\u{2261}", toggle_fg, TabBarHit::ToggleSidebar);
+
+        // Right: reserved slot, then subtle actions (right to left).
+        let mut right_x = if self.reserved_right_w > 0.0 {
+            let slot = self.slot_rect(win_w, ch);
+            self.right_slot = Some(slot);
+            slot.x - 6.0
+        } else {
+            self.right_slot = None;
+            win_w - EDGE_PAD
+        };
+        let left_limit = toggle.x + toggle.width + cw * 12.0;
+        let actions: [(&str, TabBarHit, Rgb); 2] = [
+            ("+ New thread", TabBarHit::NewTerminalTab, pal.text_primary),
+            ("Split", TabBarHit::SplitRight, pal.text_muted),
+        ];
+        for (label, hit, fg) in actions {
+            let w = (text_px(label.chars().count(), cw) + 16.0).round();
+            if right_x - w < left_limit {
+                break;
+            }
+            right_x -= w;
+            let r = PaneRect::new(right_x, pill_y, w, pill_h);
+            ghost(&mut self.zones, rects, text, r, label, fg, hit);
+            right_x -= 4.0;
         }
-        let _ = sort_mode;
 
-        // Clean workspace tab strip between brand badge and right-side actions.
-        let mut cur_x = (brand_rect.x + brand_rect.width + 10.0).round();
-        let max_tab_x = (right_x - 8.0).max(cur_x);
-        for chip in chips {
-            if cur_x + cell_w * 5.0 >= max_tab_x {
+        // Breadcrumb: `project / thread`.
+        let mut cur_x = (toggle.x + toggle.width + 8.0).round();
+        let active_title = p.chips.iter().find(|c| c.active).map(|c| c.title).unwrap_or("jcode");
+        let avail_chars = ((right_x - cur_x - 12.0) / cw).floor().max(0.0) as usize;
+        if avail_chars >= 4 {
+            let project = p.project.filter(|s| !s.is_empty());
+            let sep = " / ";
+            let (proj_s, thread_s) = match project {
+                Some(proj) => {
+                    let proj_max = (avail_chars / 2).max(4);
+                    let proj_s = ellipsize(proj, proj_max);
+                    let used = proj_s.chars().count() + sep.len();
+                    let thread_s = ellipsize(active_title, avail_chars.saturating_sub(used));
+                    (Some(proj_s), thread_s)
+                },
+                None => (None, ellipsize(active_title, avail_chars)),
+            };
+            if let Some(proj_s) = proj_s {
+                let n = proj_s.chars().count();
+                text.push(OverlayTextLine { x: cur_x, y: text_y, text: proj_s, fg: pal.text_muted, bg });
+                cur_x += text_px(n, cw);
+                text.push(OverlayTextLine {
+                    x: cur_x,
+                    y: text_y,
+                    text: sep.to_string(),
+                    fg: mix(pal.text_muted, bg, 0.45),
+                    bg,
+                });
+                cur_x += text_px(sep.len(), cw);
+            }
+            if !thread_s.is_empty() {
+                let n = thread_s.chars().count();
+                text.push(OverlayTextLine {
+                    x: cur_x,
+                    y: text_y,
+                    text: thread_s,
+                    fg: pal.text_primary,
+                    bg,
+                });
+                cur_x += text_px(n, cw);
+            }
+            cur_x += 16.0;
+        }
+
+        // Workspace chips: only when more than one workspace exists.
+        if p.chips.len() < 2 {
+            return;
+        }
+        let max_x = right_x - 8.0;
+        for chip in p.chips {
+            let title = ellipsize(chip.title, 16);
+            let label_chars = title.chars().count() + usize::from(chip.has_unread) * 2;
+            let close_w = (cw + 8.0).round();
+            let w = (10.0 + text_px(label_chars, cw) + 6.0 + close_w).round();
+            if cur_x + w > max_x {
                 break;
             }
-            let prefix = if chip.has_unread { "* " } else { "" };
-            let short_title: String = chip.title.chars().take(18).collect();
-            let label = format!("{prefix}{}{short_title}", chip.kind_tag);
-            let close_str = "x";
-            let pad_l = 8.0;
-            let pad_r = 6.0;
-            let label_w = (label.chars().count() as f32) * cell_w;
-            let close_w = cell_w + pad_r;
-            let total_w = (pad_l + label_w + cell_w + close_w).round().min(max_tab_x - cur_x);
-            if total_w < cell_w * 4.0 {
-                break;
+            let r = PaneRect::new(cur_x, pill_y, w, pill_h);
+            let hovered = is_hover(p.hover, r);
+            let fill = if chip.active {
+                pal.pill_active_bg
+            } else if hovered {
+                hover_bg
+            } else {
+                bg
+            };
+            if chip.active || hovered {
+                rounded_rect(rects, r, fill);
             }
-
-            let chip_bg = if chip.active { pal.pill_active_bg } else { pal.topbar_bg };
-            let chip_fg = if chip.active { pal.text_primary } else { pal.text_muted };
-            let r = PaneRect::new(cur_x, pill_y, total_w, pill_h);
-
-            rects.push(OverlayRect {
-                x: r.x,
-                y: r.y,
-                width: r.width,
-                height: r.height,
-                color: chip_bg,
-                alpha: 1.0,
+            let mut tx = r.x + 10.0;
+            if chip.has_unread {
+                text.push(OverlayTextLine {
+                    x: tx.round(),
+                    y: text_y,
+                    text: "\u{2022}".into(),
+                    fg: pal.accent,
+                    bg: fill,
+                });
+                tx += text_px(2, cw);
+            }
+            text.push(OverlayTextLine {
+                x: tx.round(),
+                y: text_y,
+                text: title,
+                fg: if chip.active || hovered { pal.text_primary } else { pal.text_muted },
+                bg: fill,
             });
-            if chip.active {
-                rects.push(OverlayRect {
-                    x: r.x,
-                    y: bar_h - 2.0,
-                    width: r.width,
-                    height: 1.0,
-                    color: pal.accent,
-                    alpha: 1.0,
+            let close = PaneRect::new(r.x + r.width - close_w - 2.0, r.y, close_w, r.height);
+            let close_hover = is_hover(p.hover, close);
+            if chip.active || hovered {
+                text.push(OverlayTextLine {
+                    x: (close.x + (close_w - cw) * 0.5).round(),
+                    y: text_y,
+                    text: "\u{00d7}".into(),
+                    fg: if close_hover { pal.danger } else { pal.text_muted },
+                    bg: fill,
                 });
             }
-
-            let max_chars = ((total_w - pad_l - close_w - 4.0) / cell_w).floor().max(1.0) as usize;
-            let drawn_label: String = label.chars().take(max_chars).collect();
-            text.push(OverlayTextLine {
-                x: (cur_x + pad_l).round(),
-                y: text_y,
-                text: drawn_label,
-                fg: chip_fg,
-                bg: chip_bg,
-            });
-
-            let close_x = (cur_x + total_w - close_w).round();
-            let close_rect = PaneRect::new(close_x - 2.0, r.y, close_w + 2.0, r.height);
-            text.push(OverlayTextLine {
-                x: close_x,
-                y: text_y,
-                text: close_str.to_string(),
-                fg: pal.text_muted,
-                bg: chip_bg,
-            });
-
+            self.zones.push(HitZone { rect: close, hit: TabBarHit::CloseTab(chip.index) });
             self.zones.push(HitZone {
-                rect: PaneRect::new(r.x, r.y, (close_rect.x - r.x).max(1.0), r.height),
+                rect: PaneRect::new(r.x, r.y, (close.x - r.x).max(1.0), r.height),
                 hit: TabBarHit::SelectTab(chip.index),
             });
-            self.zones.push(HitZone { rect: close_rect, hit: TabBarHit::CloseTab(chip.index) });
-
-            cur_x += total_w + 4.0;
+            cur_x += w + 4.0;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workspace::theme::StudioThemeId;
+
+    fn params<'a>(chips: &'a [TabChip<'a>]) -> TabBarParams<'a> {
+        TabBarParams {
+            window_width: 1200.0,
+            cell_w: 8.0,
+            cell_h: 16.0,
+            chips,
+            sidebar_open: true,
+            project: Some("jcode+"),
+            hover: None,
+        }
+    }
+
+    #[test]
+    fn reserved_right_slot_is_left_free() {
+        let chips = [TabChip { index: 0, title: "main", kind_tag: "", active: true, has_unread: false }];
+        let pal = StudioThemeId::default().palette();
+        let mut bar = TabBarLayout::default();
+        bar.reserve_right_slot(180.0);
+        let (mut rects, mut text) = (Vec::new(), Vec::new());
+        bar.build(&params(&chips), &pal, &mut rects, &mut text);
+        let slot = bar.right_slot().expect("slot");
+        assert_eq!(slot.width, 180.0);
+        assert!((slot.x + slot.width - (1200.0 - EDGE_PAD)).abs() < 1.0);
+        // Nothing clickable inside the reserved slot.
+        assert!(bar.hit_test(slot.x + 5.0, slot.y + 5.0).is_none());
+        // Breadcrumb rendered.
+        assert!(text.iter().any(|t| t.text == "jcode+"));
+        assert!(text.iter().any(|t| t.text == "main"));
+        assert_eq!(bar.hit_test(10.0, slot.y + 5.0), Some(TabBarHit::ToggleSidebar));
+    }
+
+    #[test]
+    fn chips_only_with_multiple_workspaces() {
+        let chips = [
+            TabChip { index: 0, title: "a", kind_tag: "", active: true, has_unread: false },
+            TabChip { index: 1, title: "b", kind_tag: "", active: false, has_unread: true },
+        ];
+        let pal = StudioThemeId::default().palette();
+        let mut bar = TabBarLayout::default();
+        let (mut rects, mut text) = (Vec::new(), Vec::new());
+        bar.build(&params(&chips), &pal, &mut rects, &mut text);
+        assert!(bar.zones.iter().any(|z| z.hit == TabBarHit::SelectTab(1)));
+        bar.build(&params(&chips[..1]), &pal, &mut rects, &mut text);
+        assert!(!bar.zones.iter().any(|z| matches!(z.hit, TabBarHit::SelectTab(_))));
     }
 }

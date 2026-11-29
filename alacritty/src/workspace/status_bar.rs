@@ -1,8 +1,13 @@
-//! Minimal bottom studio status & customizer bar.
+//! Minimal t3code-style bottom status bar.
+//!
+//! Left: project path + git branch. Right: model, workspace counts, Settings, Save.
+//! Theme/font/toggle customization lives in the Settings view.
 
+use crate::display::color::Rgb;
 use crate::display::{OverlayRect, OverlayTextLine};
+use crate::workspace::chrome::{ellipsize, is_hover, mix, rounded_rect, text_px};
 use crate::workspace::layout::PaneRect;
-use crate::workspace::theme::{StudioPalette, StudioProfile};
+use crate::workspace::theme::StudioPalette;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatusBarHit {
@@ -14,6 +19,24 @@ pub enum StatusBarHit {
     TogglePaneHeaders,
     ToggleAltWheel,
     SaveStudio,
+    OpenSettings,
+}
+
+/// Per-frame inputs for [`StatusBarLayout::build`].
+#[derive(Clone, Debug)]
+pub struct StatusBarParams<'a> {
+    pub window_width: f32,
+    pub window_height: f32,
+    pub cell_w: f32,
+    pub cell_h: f32,
+    /// Project path (already shortened for display if desired).
+    pub project_path: Option<&'a str>,
+    pub git_branch: Option<&'a str>,
+    pub model: Option<&'a str>,
+    pub just_saved: bool,
+    pub tab_count: usize,
+    pub pane_count: usize,
+    pub hover: Option<(f32, f32)>,
 }
 
 #[derive(Clone, Debug)]
@@ -30,127 +53,162 @@ pub struct StatusBarLayout {
 
 impl StatusBarLayout {
     pub fn height_for_cell(cell_h: f32) -> f32 {
-        (cell_h + 6.0).round().max(22.0)
+        (cell_h + 8.0).round().max(24.0)
     }
 
     pub fn hit_test(&self, px: f32, py: f32) -> Option<StatusBarHit> {
         self.zones.iter().find(|z| z.rect.contains(px, py)).map(|z| z.hit)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn build(
         &mut self,
-        window_width: f32,
-        window_height: f32,
-        cell_w: f32,
-        cell_h: f32,
-        profile: &StudioProfile,
-        alt_scroll_locked: bool,
-        just_saved: bool,
-        tab_count: usize,
-        pane_count: usize,
+        p: &StatusBarParams<'_>,
         pal: &StudioPalette,
         rects: &mut Vec<OverlayRect>,
         text: &mut Vec<OverlayTextLine>,
     ) {
         self.zones.clear();
-        let bar_h = Self::height_for_cell(cell_h);
+        let (win_w, cw, ch) = (p.window_width, p.cell_w.max(1.0), p.cell_h);
+        let bar_h = Self::height_for_cell(ch);
         self.height_px = bar_h;
-        let top_y = (window_height - bar_h).round().max(0.0);
-        let text_y = (top_y + 1.0 + (bar_h - 1.0 - cell_h) * 0.5).round().max(top_y + 2.0);
+        let top_y = (p.window_height - bar_h).round().max(0.0);
+        let text_y = (top_y + 1.0 + (bar_h - 1.0 - ch) * 0.5).round();
+        let bg = pal.statusbar_bg;
+        let hover_bg = mix(bg, pal.text_primary, if pal.is_light { 0.08 } else { 0.06 });
+        let faint = mix(pal.text_muted, bg, 0.35);
 
-        // Background + 1px top hairline border.
-        rects.push(OverlayRect {
-            x: 0.0,
-            y: top_y,
-            width: window_width,
-            height: 1.0,
-            color: pal.border,
-            alpha: 1.0,
-        });
+        rects.push(OverlayRect { x: 0.0, y: top_y, width: win_w, height: 1.0, color: pal.border, alpha: 1.0 });
         rects.push(OverlayRect {
             x: 0.0,
             y: top_y + 1.0,
-            width: window_width,
+            width: win_w,
             height: (bar_h - 1.0).max(1.0),
-            color: pal.statusbar_bg,
+            color: bg,
             alpha: 1.0,
         });
 
-        // Left flat customizer actions.
-        let left_items = [
-            (format!("Theme:{}", profile.theme.name()), StatusBarHit::CycleTheme, pal.text_muted),
-            (format!("Accent:{}", profile.accent.label()), StatusBarHit::CycleAccent, pal.text_muted),
-            ("A-".to_string(), StatusBarHit::FontSmaller, pal.text_muted),
-            (format!("{:.1}pt", profile.font_size_px), StatusBarHit::FontLarger, pal.text_muted),
-            ("A+".to_string(), StatusBarHit::FontLarger, pal.text_muted),
-        ];
+        let btn_y = top_y + 3.0;
+        let btn_h = (bar_h - 5.0).max(ch);
 
-        let mut cur_x = 8.0;
-        for (label, hit, fg) in left_items {
-            let pad = 6.0;
-            let w = ((label.len() as f32) * cell_w + pad * 2.0).round();
-            if cur_x + w > window_width * 0.62 {
+        // Right side, laid out right to left.
+        let mut right_x = (win_w - 6.0).round();
+        let save_label = if p.just_saved { "Saved" } else { "Save" };
+        let save_fg = if p.just_saved { pal.success } else { pal.text_muted };
+        let buttons: [(&str, StatusBarHit, Rgb); 2] =
+            [(save_label, StatusBarHit::SaveStudio, save_fg), ("Settings", StatusBarHit::OpenSettings, pal.text_muted)];
+        for (label, hit, fg) in buttons {
+            let w = (text_px(label.chars().count(), cw) + 12.0).round();
+            if right_x - w < win_w * 0.35 {
                 break;
             }
-            let r = PaneRect::new(cur_x, top_y + 2.0, w, bar_h - 3.0);
+            right_x -= w;
+            let r = PaneRect::new(right_x, btn_y, w, btn_h);
+            let hovered = is_hover(p.hover, r);
+            let fill = if hovered { hover_bg } else { bg };
+            if hovered {
+                rounded_rect(rects, r, fill);
+            }
             text.push(OverlayTextLine {
-                x: (r.x + pad).round(),
+                x: (r.x + 6.0).round(),
                 y: text_y,
-                text: label,
-                fg,
-                bg: pal.statusbar_bg,
+                text: label.to_string(),
+                fg: if hovered { pal.text_primary } else { fg },
+                bg: fill,
             });
             self.zones.push(HitZone { rect: r, hit });
-            cur_x += w + 4.0;
+            right_x -= 2.0;
         }
 
-        // Right flat toggles & save action.
-        let save_label = if just_saved { "Saved" } else { "Save" }.to_string();
-        let save_fg = if just_saved { pal.success } else { pal.accent };
-        let wheel_label =
-            if alt_scroll_locked { "Wheel:Scroll" } else { "Wheel:App" }.to_string();
-        let headers_label =
-            if profile.show_pane_headers { "Hdr:On" } else { "Hdr:Off" }.to_string();
-        let sidebar_label =
-            if profile.show_sidebar { "Rail:On" } else { "Rail:Off" }.to_string();
-
-        let right_items = [
-            (save_label, StatusBarHit::SaveStudio, save_fg),
-            (wheel_label, StatusBarHit::ToggleAltWheel, pal.text_muted),
-            (headers_label, StatusBarHit::TogglePaneHeaders, pal.text_muted),
-            (sidebar_label, StatusBarHit::ToggleSidebar, pal.text_muted),
-        ];
-
-        let mut right_x = (window_width - 8.0).round();
-        for (label, hit, fg) in right_items {
-            let pad = 6.0;
-            let w = ((label.len() as f32) * cell_w + pad * 2.0).round();
-            if right_x - w < cur_x + 12.0 {
+        // Passive info: model and counts.
+        let mut info: Vec<(String, Rgb)> = Vec::new();
+        if let Some(m) = p.model.filter(|m| !m.is_empty()) {
+            info.push((ellipsize(m, 28), pal.text_muted));
+        }
+        let ws = if p.tab_count == 1 { "1 thread".to_string() } else { format!("{} threads", p.tab_count) };
+        let panes = if p.pane_count == 1 { "1 pane".to_string() } else { format!("{} panes", p.pane_count) };
+        info.push((format!("{ws} \u{00b7} {panes}"), faint));
+        for (label, fg) in info {
+            let w = text_px(label.chars().count(), cw) + 12.0;
+            if right_x - w < win_w * 0.45 {
                 break;
             }
-            right_x -= w + 4.0;
-            let r = PaneRect::new(right_x, top_y + 2.0, w, bar_h - 3.0);
-            text.push(OverlayTextLine {
-                x: (r.x + pad).round(),
-                y: text_y,
-                text: label,
-                fg,
-                bg: pal.statusbar_bg,
-            });
-            self.zones.push(HitZone { rect: r, hit });
+            right_x -= w;
+            text.push(OverlayTextLine { x: (right_x + 6.0).round(), y: text_y, text: label, fg, bg });
         }
 
-        let summary = format!("{tab_count}w {pane_count}p");
-        let sum_w = ((summary.len() as f32) * cell_w + 8.0).round();
-        if right_x - sum_w > cur_x + 8.0 {
-            text.push(OverlayTextLine {
-                x: (right_x - sum_w).round(),
-                y: text_y,
-                text: summary,
-                fg: pal.text_muted,
-                bg: pal.statusbar_bg,
-            });
+        // Left: project path + branch.
+        let mut cur_x = 10.0;
+        let avail = ((right_x - cur_x - 12.0) / cw).floor().max(0.0) as usize;
+        if avail < 4 {
+            return;
         }
+        let branch = p.git_branch.filter(|b| !b.is_empty());
+        let branch_chars = branch.map_or(0, |b| b.chars().count().min(24) + 4);
+        if let Some(path) = p.project_path.filter(|s| !s.is_empty()) {
+            let path_max = avail.saturating_sub(branch_chars).max(4);
+            let shown = ellipsize_left(path, path_max);
+            let n = shown.chars().count();
+            text.push(OverlayTextLine { x: cur_x, y: text_y, text: shown, fg: pal.text_muted, bg });
+            cur_x += text_px(n + 2, cw);
+        }
+        if let Some(b) = branch {
+            if (cur_x + text_px(4, cw)) < right_x {
+                let room = ((right_x - cur_x - 8.0) / cw).floor().max(0.0) as usize;
+                let label = ellipsize(&format!("\u{2387} {b}"), room.min(26));
+                text.push(OverlayTextLine { x: cur_x, y: text_y, text: label, fg: faint, bg });
+            }
+        }
+    }
+}
+
+/// Keep the end of a path, prefixing `..` when cut.
+fn ellipsize_left(s: &str, max: usize) -> String {
+    let count = s.chars().count();
+    if count <= max {
+        return s.to_string();
+    }
+    if max <= 2 {
+        return s.chars().skip(count - max).collect();
+    }
+    let tail: String = s.chars().skip(count - (max - 2)).collect();
+    format!("..{tail}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workspace::theme::StudioThemeId;
+
+    #[test]
+    fn status_bar_shows_project_branch_and_actions() {
+        let pal = StudioThemeId::default().palette();
+        let mut bar = StatusBarLayout::default();
+        let (mut rects, mut text) = (Vec::new(), Vec::new());
+        let params = StatusBarParams {
+            window_width: 1200.0,
+            window_height: 800.0,
+            cell_w: 8.0,
+            cell_h: 16.0,
+            project_path: Some("F:\\jcode+"),
+            git_branch: Some("main"),
+            model: Some("claude-opus"),
+            just_saved: false,
+            tab_count: 2,
+            pane_count: 3,
+            hover: None,
+        };
+        bar.build(&params, &pal, &mut rects, &mut text);
+        assert!(text.iter().any(|t| t.text == "F:\\jcode+"));
+        assert!(text.iter().any(|t| t.text.contains("main")));
+        assert!(text.iter().any(|t| t.text == "claude-opus"));
+        assert!(bar.zones.iter().any(|z| z.hit == StatusBarHit::SaveStudio));
+        assert!(bar.zones.iter().any(|z| z.hit == StatusBarHit::OpenSettings));
+        assert!(!text.iter().any(|t| t.text.starts_with("Theme:")));
+    }
+
+    #[test]
+    fn ellipsize_left_keeps_tail() {
+        assert_eq!(ellipsize_left("abcdefgh", 5), "..fgh");
+        assert_eq!(ellipsize_left("abc", 5), "abc");
     }
 }

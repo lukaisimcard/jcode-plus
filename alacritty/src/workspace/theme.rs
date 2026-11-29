@@ -9,10 +9,13 @@ use crate::config::UiConfig;
 use crate::config::jcode::studio_config_dir;
 use crate::config::ui_config::Percentage;
 use crate::display::color::Rgb;
+use crate::workspace::chrome::mix;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum StudioThemeId {
+    /// t3code-style zinc dark with violet/pink accents (default).
     #[default]
+    T3Code,
     OnyxBlack,
     T3Obsidian,
     MidnightSlate,
@@ -22,7 +25,8 @@ pub enum StudioThemeId {
 }
 
 impl StudioThemeId {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
+        Self::T3Code,
         Self::OnyxBlack,
         Self::T3Obsidian,
         Self::MidnightSlate,
@@ -33,17 +37,19 @@ impl StudioThemeId {
 
     pub fn next(self) -> Self {
         match self {
+            Self::T3Code => Self::OnyxBlack,
             Self::OnyxBlack => Self::T3Obsidian,
             Self::T3Obsidian => Self::MidnightSlate,
             Self::MidnightSlate => Self::EmeraldStudio,
             Self::EmeraldStudio => Self::WarmEmber,
             Self::WarmEmber => Self::DaylightStudio,
-            Self::DaylightStudio => Self::OnyxBlack,
+            Self::DaylightStudio => Self::T3Code,
         }
     }
 
     pub fn name(self) -> &'static str {
         match self {
+            Self::T3Code => "T3 Code",
             Self::OnyxBlack => "Onyx Black",
             Self::T3Obsidian => "T3 Obsidian",
             Self::MidnightSlate => "Midnight Slate",
@@ -55,6 +61,26 @@ impl StudioThemeId {
 
     pub fn palette(self) -> StudioPalette {
         match self {
+            Self::T3Code => StudioPalette {
+                window_bg: Rgb::new(0x0f, 0x0f, 0x10),
+                sidebar_bg: Rgb::new(0x0c, 0x0c, 0x0d),
+                topbar_bg: Rgb::new(0x0f, 0x0f, 0x10),
+                statusbar_bg: Rgb::new(0x0f, 0x0f, 0x10),
+                pane_bg: Rgb::new(0x0f, 0x0f, 0x10),
+                pane_header_bg: Rgb::new(0x18, 0x18, 0x1b),
+                pill_bg: Rgb::new(0x18, 0x18, 0x1b),
+                pill_active_bg: Rgb::new(0x27, 0x27, 0x2a),
+                border: Rgb::new(0x27, 0x27, 0x2a),
+                border_focus: Rgb::new(0x6d, 0x3a, 0x9c),
+                text_primary: Rgb::new(0xf4, 0xf4, 0xf5),
+                text_muted: Rgb::new(0xa1, 0xa1, 0xaa),
+                accent: Rgb::new(0xa8, 0x55, 0xf7),
+                accent_alt: Rgb::new(0xec, 0x48, 0x99),
+                success: Rgb::new(0x4a, 0xde, 0x80),
+                warning: Rgb::new(0xfa, 0xcc, 0x15),
+                danger: Rgb::new(0xf8, 0x71, 0x71),
+                is_light: false,
+            },
             Self::OnyxBlack => StudioPalette {
                 window_bg: Rgb::new(0x00, 0x00, 0x00),
                 sidebar_bg: Rgb::new(0x05, 0x05, 0x06),
@@ -201,6 +227,19 @@ pub struct StudioPalette {
     pub is_light: bool,
 }
 
+impl StudioPalette {
+    /// Subtle hover background for chrome controls drawn over `base`.
+    pub fn hover_on(&self, base: Rgb) -> Rgb {
+        let target = if self.is_light { Rgb::new(0, 0, 0) } else { Rgb::new(0xff, 0xff, 0xff) };
+        mix(base, target, 0.07)
+    }
+
+    /// Dimmer secondary text (between muted text and background).
+    pub fn text_faint(&self) -> Rgb {
+        mix(self.text_muted, self.window_bg, 0.35)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum AccentOverride {
     #[default]
@@ -210,6 +249,8 @@ pub enum AccentOverride {
     Mint,
     Amber,
     Rose,
+    Violet,
+    Pink,
 }
 
 impl AccentOverride {
@@ -220,7 +261,9 @@ impl AccentOverride {
             Self::SkyCyan => Self::Mint,
             Self::Mint => Self::Amber,
             Self::Amber => Self::Rose,
-            Self::Rose => Self::ThemeDefault,
+            Self::Rose => Self::Violet,
+            Self::Violet => Self::Pink,
+            Self::Pink => Self::ThemeDefault,
         }
     }
 
@@ -232,6 +275,8 @@ impl AccentOverride {
             Self::Mint => "Mint",
             Self::Amber => "Amber",
             Self::Rose => "Rose",
+            Self::Violet => "Violet",
+            Self::Pink => "Pink",
         }
     }
 
@@ -243,6 +288,8 @@ impl AccentOverride {
             Self::Mint => Some(Rgb::new(0x34, 0xd3, 0x99)),
             Self::Amber => Some(Rgb::new(0xf5, 0x9e, 0x0b)),
             Self::Rose => Some(Rgb::new(0xf4, 0x3f, 0x5e)),
+            Self::Violet => Some(Rgb::new(0xa8, 0x55, 0xf7)),
+            Self::Pink => Some(Rgb::new(0xec, 0x48, 0x99)),
         }
     }
 }
@@ -259,12 +306,18 @@ pub struct StudioProfile {
     pub sidebar_width_px: f32,
     pub font_size_px: f32,
     pub opacity: f32,
+    /// Provider id last picked in the model dropdown (`jcode -p`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_provider: Option<String>,
+    /// Model last picked in the model dropdown (`jcode -m`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_model: Option<String>,
 }
 
 impl Default for StudioProfile {
     fn default() -> Self {
         Self {
-            theme: StudioThemeId::OnyxBlack,
+            theme: StudioThemeId::T3Code,
             accent: AccentOverride::ThemeDefault,
             show_top_bar: true,
             show_sidebar: true,
@@ -273,6 +326,8 @@ impl Default for StudioProfile {
             sidebar_width_px: 192.0,
             font_size_px: 11.25,
             opacity: 1.0,
+            last_provider: None,
+            last_model: None,
         }
     }
 }

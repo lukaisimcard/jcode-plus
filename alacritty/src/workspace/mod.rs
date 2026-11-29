@@ -32,6 +32,7 @@ use crate::workspace::status_bar::{StatusBarHit, StatusBarLayout};
 use crate::workspace::tab_bar::{TabBarHit, TabBarLayout, TabChip, TabSortMode};
 use crate::workspace::theme::StudioProfile;
 
+pub mod chrome;
 pub mod info_pane;
 pub mod layout;
 pub mod sidebar;
@@ -310,6 +311,12 @@ pub struct Workspace {
     pub spawn_defaults: SpawnOptions,
     save_flash_until: Option<Instant>,
     next_order: u64,
+    /// Last cursor position in window pixels, used for chrome hover backgrounds.
+    pub hover_pos: Option<(f32, f32)>,
+    /// Set when the hovered chrome element changed and a redraw is needed.
+    pub hover_dirty: bool,
+    /// Cached git branch of the project folder (status bar).
+    pub git_branch: chrome::GitBranchCache,
 }
 
 impl Workspace {
@@ -362,6 +369,9 @@ impl Workspace {
             spawn_defaults: SpawnOptions::default(),
             save_flash_until: None,
             next_order: 1,
+            hover_pos: None,
+            hover_dirty: false,
+            git_branch: chrome::GitBranchCache::default(),
         }
     }
 
@@ -392,6 +402,9 @@ impl Workspace {
             spawn_defaults: SpawnOptions::default(),
             save_flash_until: None,
             next_order: 1,
+            hover_pos: None,
+            hover_dirty: false,
+            git_branch: chrome::GitBranchCache::default(),
         }
     }
 
@@ -1042,49 +1055,27 @@ impl Workspace {
             let is_focused = pane_id == focused;
             let border_col = if is_focused { pal.border_focus } else { pal.border };
 
-            // 1px card border around the pane.
-            overlay.rects.push(OverlayRect {
-                x: outer.x,
-                y: outer.y,
-                width: outer.width,
-                height: 1.0,
-                color: border_col,
-                alpha: 1.0,
-            });
-            overlay.rects.push(OverlayRect {
-                x: outer.x,
-                y: outer.y + outer.height - 1.0,
-                width: outer.width,
-                height: 1.0,
-                color: border_col,
-                alpha: 1.0,
-            });
-            overlay.rects.push(OverlayRect {
-                x: outer.x,
-                y: outer.y,
-                width: 1.0,
-                height: outer.height,
-                color: border_col,
-                alpha: 1.0,
-            });
-            overlay.rects.push(OverlayRect {
-                x: outer.x + outer.width - 1.0,
-                y: outer.y,
-                width: 1.0,
-                height: outer.height,
-                color: border_col,
-                alpha: 1.0,
-            });
+            // 1px rounded-look card frame around the pane.
+            chrome::rounded_frame(&mut overlay.rects, outer, border_col);
 
-            // Optional 22px studio pane header bar.
+            // Optional minimal t3-style pane header.
             if header_h > 0.0 {
                 let hdr_rect = PaneRect::new(outer.x + 1.0, outer.y + 1.0, (outer.width - 2.0).max(1.0), header_h);
+                let hdr_bg = if is_focused { pal.pane_header_bg } else { pal.pane_bg };
+                overlay.rects.push(OverlayRect {
+                    x: hdr_rect.x + 1.0,
+                    y: hdr_rect.y,
+                    width: (hdr_rect.width - 2.0).max(1.0),
+                    height: hdr_rect.height - 1.0,
+                    color: hdr_bg,
+                    alpha: 1.0,
+                });
                 overlay.rects.push(OverlayRect {
                     x: hdr_rect.x,
-                    y: hdr_rect.y,
+                    y: hdr_rect.y + 1.0,
                     width: hdr_rect.width,
-                    height: hdr_rect.height - 1.0,
-                    color: pal.pane_header_bg,
+                    height: (hdr_rect.height - 2.0).max(1.0),
+                    color: hdr_bg,
                     alpha: 1.0,
                 });
                 overlay.rects.push(OverlayRect {
@@ -1098,50 +1089,58 @@ impl Workspace {
 
                 let text_y = (hdr_rect.y + (hdr_rect.height - ch) * 0.5).round().max(hdr_rect.y + 1.0);
                 let pane_title = self.panes.get(&pane_id).map(|p| p.title.as_str()).unwrap_or("jcode");
-                let status_dot = if is_focused { "*" } else { "-" };
-                let header_label = format!(" {status_dot} {pane_title}");
 
-                // Right-aligned mini pane action buttons: [|] [-] [^] [x]
+                // Right-aligned subtle icon buttons; background only on hover.
                 let btns = [
-                    ("x", PaneHeaderAction::Close(pane_id), pal.danger),
-                    ("^", PaneHeaderAction::Detach(pane_id), pal.text_muted),
-                    ("-", PaneHeaderAction::SplitDown(pane_id), pal.text_muted),
-                    ("|", PaneHeaderAction::SplitRight(pane_id), pal.text_muted),
+                    ("\u{00d7}", PaneHeaderAction::Close(pane_id), pal.danger),
+                    ("\u{2191}", PaneHeaderAction::Detach(pane_id), pal.text_muted),
+                    ("\u{2500}", PaneHeaderAction::SplitDown(pane_id), pal.text_muted),
+                    ("\u{2502}", PaneHeaderAction::SplitRight(pane_id), pal.text_muted),
                 ];
                 let mut bx = (hdr_rect.x + hdr_rect.width - 4.0).round();
-                let btn_w = (cw * 2.2).round().max(16.0);
-                for (sym, action, fg) in btns {
+                let btn_w = (cw * 2.0).round().max(16.0);
+                for (sym, action, hover_fg) in btns {
                     if bx - btn_w < hdr_rect.x + 60.0 {
                         break;
                     }
-                    bx -= btn_w + 3.0;
+                    bx -= btn_w + 2.0;
                     let r = PaneRect::new(bx, hdr_rect.y + 2.0, btn_w, (hdr_rect.height - 5.0).max(12.0));
-                    overlay.rects.push(OverlayRect {
-                        x: r.x,
-                        y: r.y,
-                        width: r.width,
-                        height: r.height,
-                        color: pal.pill_bg,
-                        alpha: 1.0,
-                    });
+                    let hovered = chrome::is_hover(self.hover_pos, r);
+                    let (bg, fg) = if hovered {
+                        let bg = pal.hover_on(hdr_bg);
+                        chrome::rounded_rect(&mut overlay.rects, r, bg);
+                        (bg, hover_fg)
+                    } else {
+                        (hdr_bg, pal.text_faint())
+                    };
                     overlay.text.push(OverlayTextLine {
                         x: (r.x + (btn_w - cw) * 0.5).round().max(r.x + 2.0),
                         y: text_y,
                         text: sym.to_string(),
                         fg,
-                        bg: pal.pill_bg,
+                        bg,
                     });
                     self.pane_header_hits.push(PaneHeaderHitZone { rect: r, action });
                 }
 
-                let max_title_chars = ((bx - hdr_rect.x - 10.0) / cw.max(1.0)).floor().max(1.0) as usize;
-                let clipped: String = header_label.chars().take(max_title_chars).collect();
+                // Focus dot + title.
+                let title_x = (hdr_rect.x + 8.0).round();
+                let dot_fg = if is_focused { pal.accent } else { pal.border_focus };
                 overlay.text.push(OverlayTextLine {
-                    x: hdr_rect.x + 4.0,
+                    x: title_x,
                     y: text_y,
-                    text: clipped,
+                    text: "\u{25cf}".to_string(),
+                    fg: if is_focused { dot_fg } else { pal.text_faint() },
+                    bg: hdr_bg,
+                });
+                let max_title_chars =
+                    ((bx - title_x - cw * 2.0 - 6.0) / cw.max(1.0)).floor().max(1.0) as usize;
+                overlay.text.push(OverlayTextLine {
+                    x: (title_x + cw * 2.0).round(),
+                    y: text_y,
+                    text: chrome::ellipsize(pane_title, max_title_chars),
                     fg: if is_focused { pal.text_primary } else { pal.text_muted },
-                    bg: pal.pane_header_bg,
+                    bg: hdr_bg,
                 });
                 self.pane_header_hits.push(PaneHeaderHitZone {
                     rect: PaneRect::new(hdr_rect.x, hdr_rect.y, (bx - hdr_rect.x).max(1.0), hdr_rect.height),
@@ -1185,17 +1184,19 @@ impl Workspace {
                     has_unread: t.has_unread(&self.panes),
                 })
                 .collect();
-            self.tab_bar.build(
-                win_w,
-                cw,
-                ch,
-                &chips,
-                self.tab_sort,
-                self.profile.show_sidebar,
-                &pal,
-                &mut overlay.rects,
-                &mut overlay.text,
-            );
+            let project_dir = self.project_dir();
+            let project_name =
+                project_dir.as_ref().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned());
+            let params = tab_bar::TabBarParams {
+                window_width: win_w,
+                cell_w: cw,
+                cell_h: ch,
+                chips: &chips,
+                sidebar_open: self.profile.show_sidebar,
+                project: project_name.as_deref(),
+                hover: self.hover_pos,
+            };
+            self.tab_bar.build(&params, &pal, &mut overlay.rects, &mut overlay.text);
         }
 
         // Collapsible left T3-inspired sidebar.
@@ -1228,16 +1229,26 @@ impl Workspace {
         // Bottom studio customizer & status strip.
         if self.profile.show_status_bar {
             let just_saved = self.save_flash_until.is_some_and(|t| t > Instant::now());
-            self.status_bar.build(
-                win_w,
-                win_h,
-                cw,
-                ch,
-                &self.profile,
-                self.alt_scroll_locked,
+            let project_dir = self.project_dir();
+            let branch = project_dir
+                .as_ref()
+                .and_then(|d| self.git_branch.branch_for(d).map(str::to_string));
+            let path_s = project_dir.as_ref().map(|d| d.display().to_string());
+            let params = status_bar::StatusBarParams {
+                window_width: win_w,
+                window_height: win_h,
+                cell_w: cw,
+                cell_h: ch,
+                project_path: path_s.as_deref(),
+                git_branch: branch.as_deref(),
+                model: self.spawn_defaults.model.as_deref(),
                 just_saved,
-                self.tabs.len(),
-                self.panes.len(),
+                tab_count: self.tabs.len(),
+                pane_count: self.panes.len(),
+                hover: self.hover_pos,
+            };
+            self.status_bar.build(
+                &params,
                 &pal,
                 &mut overlay.rects,
                 &mut overlay.text,
@@ -1642,6 +1653,11 @@ impl Workspace {
                     StatusBarHit::TogglePaneHeaders => "custom:headers",
                     StatusBarHit::ToggleAltWheel => "custom:wheel",
                     StatusBarHit::SaveStudio => "custom:save",
+                    StatusBarHit::OpenSettings => {
+                        let snap = self.info_snapshot();
+                        self.open_or_focus_info_tab(InfoKind::Customize, &snap);
+                        return WorkspaceInputResult::Consumed;
+                    },
                 };
                 self.apply_studio_action(action);
                 return WorkspaceInputResult::Consumed;
@@ -1733,25 +1749,53 @@ impl Workspace {
     }
 
     pub fn handle_cursor_moved(&mut self, px: f32, py: f32, window_size: &SizeInfo) -> bool {
+        let prev_hover = self.hover_pos.replace((px, py));
         if let Some(anchor) = self.dragging_divider {
             let bounds = self.content_bounds(window_size);
             return self.active_tab_mut().root.set_ratio_at_mouse(anchor, bounds, px, py, DIVIDER_PX);
         }
         if !self.is_stock_single_terminal() {
-            let ch = window_size.cell_height();
-            if self.tab_bar_visible() && py < TabBarLayout::height_for_cell(ch) {
-                return true;
+            // Redraw when entering/leaving a pane header control so hover backgrounds update.
+            let hdr_hit = |p: Option<(f32, f32)>| {
+                p.and_then(|(x, y)| {
+                    self.pane_header_hits.iter().position(|h| h.rect.contains(x, y))
+                })
+            };
+            if hdr_hit(prev_hover) != hdr_hit(Some((px, py))) {
+                self.hover_dirty = true;
             }
-            if self.profile.show_status_bar
-                && py >= window_size.height() - StatusBarLayout::height_for_cell(ch)
-            {
-                return true;
+            let in_chrome = |p: Option<(f32, f32)>, ws: &Self| {
+                p.is_some_and(|(x, y)| ws.point_in_chrome(x, y, window_size))
+            };
+            let now_in = in_chrome(Some((px, py)), self);
+            if !now_in && in_chrome(prev_hover, self) {
+                // Left the chrome: clear its hover highlight on next frame.
+                self.hover_dirty = true;
             }
-            if self.profile.show_sidebar && self.sidebar.bounds.contains(px, py) {
+            if now_in {
                 return true;
             }
         }
         false
+    }
+
+    /// Whether a window pixel lies on studio chrome (top bar, status bar, sidebar).
+    fn point_in_chrome(&self, px: f32, py: f32, window_size: &SizeInfo) -> bool {
+        let ch = window_size.cell_height();
+        (self.tab_bar_visible() && py < TabBarLayout::height_for_cell(ch))
+            || (self.profile.show_status_bar
+                && py >= window_size.height() - StatusBarLayout::height_for_cell(ch))
+            || (self.profile.show_sidebar && self.sidebar.bounds.contains(px, py))
+    }
+
+    /// Consume the pending hover-redraw flag.
+    pub fn take_hover_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.hover_dirty)
+    }
+
+    /// Selected project folder for new panes, falling back to the process working directory.
+    pub fn project_dir(&self) -> Option<std::path::PathBuf> {
+        self.spawn_defaults.cwd.clone().or_else(|| std::env::current_dir().ok())
     }
 
     pub fn handle_mouse_wheel(&mut self, delta: MouseScrollDelta) -> bool {

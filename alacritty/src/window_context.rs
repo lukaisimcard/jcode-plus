@@ -552,6 +552,9 @@ impl WindowContext {
                     ) {
                         self.dirty = true;
                     } else {
+                        if self.workspace.take_hover_dirty() {
+                            self.dirty = true;
+                        }
                         passthrough.push(ev);
                     }
                 },
