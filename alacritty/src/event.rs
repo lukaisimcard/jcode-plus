@@ -15,7 +15,6 @@ use std::os::unix::io::RawFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::rc::Rc;
-#[cfg(unix)]
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use std::{env, f32, mem};
@@ -389,6 +388,47 @@ impl ApplicationHandler<Event> for Processor {
                     error!("Could not open window: {err:?}");
                 }
             },
+            (EventType::DetachWorkspace(shared), _) => {
+                let Some(payload) = shared.0.lock().take() else { return };
+                for window_context in self.windows.values_mut() {
+                    window_context.display.make_not_current();
+                }
+                if let Some(gl_config) = self.gl_config.as_ref() {
+                    match WindowContext::from_detached(
+                        gl_config,
+                        event_loop,
+                        self.proxy.clone(),
+                        self.config.clone(),
+                        payload,
+                    ) {
+                        Ok(window_context) => {
+                            let id = window_context.id();
+                            self.windows.insert(id, window_context);
+                        },
+                        Err(err) => error!("Could not create detached window: {err:?}"),
+                    }
+                }
+            },
+            (EventType::AttachToOtherWindow { from, payload }, _) => {
+                let Some(target_id) = self.windows.keys().find(|&&id| id != from).copied() else {
+                    return;
+                };
+                let Some(detached) = payload.0.lock().take() else { return };
+                if let Some(target_win) = self.windows.get_mut(&target_id) {
+                    target_win.workspace.attach_detached_tab(detached, target_id);
+                    target_win.dirty = true;
+                    if target_win.display.window.has_frame {
+                        target_win.display.window.request_redraw();
+                    }
+                }
+                if let Some(win) = self.windows.get(&from) {
+                    if win.workspace.tabs.is_empty() {
+                        if let Some(removed) = self.windows.remove(&from) {
+                            self.scheduler.unschedule_window(removed.id());
+                        }
+                    }
+                }
+            },
             // Shutdown all windows.
             #[cfg(unix)]
             (EventType::Shutdown, _) => event_loop.exit(),
@@ -530,11 +570,25 @@ impl Event {
     pub fn new<I: Into<Option<WindowId>>>(payload: EventType, window_id: I) -> Self {
         Self { window_id: window_id.into(), payload }
     }
+
+    pub fn payload(&self) -> &EventType {
+        &self.payload
+    }
 }
 
 impl From<Event> for WinitEvent<Event> {
     fn from(event: Event) -> Self {
         WinitEvent::UserEvent(event)
+    }
+}
+
+/// Thread-safe handle for transferring a detached `DetachPayload` across winit user events.
+#[derive(Clone)]
+pub struct SharedDetachPayload(pub Arc<parking_lot::Mutex<Option<crate::workspace::DetachPayload>>>);
+
+impl std::fmt::Debug for SharedDetachPayload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SharedDetachPayload(..)")
     }
 }
 
@@ -546,6 +600,11 @@ pub enum EventType {
     Message(Message),
     Scroll(Scroll),
     CreateWindow(WindowOptions),
+    DetachWorkspace(SharedDetachPayload),
+    AttachToOtherWindow {
+        from: WindowId,
+        payload: SharedDetachPayload,
+    },
     #[cfg(unix)]
     IpcConfig(IpcConfig),
     #[cfg(unix)]
@@ -668,6 +727,9 @@ pub struct ActionContext<'a, N, T> {
     pub touch: &'a mut TouchPurpose,
     pub modifiers: &'a mut Modifiers,
     pub display: &'a mut Display,
+    pub pane_size_info: SizeInfo,
+    pub pane_origin: (f64, f64),
+    pub alt_scroll_locked: bool,
     pub message_buffer: &'a mut MessageBuffer,
     pub config: &'a UiConfig,
     pub cursor_blink_timed_out: &'a mut bool,
@@ -701,7 +763,17 @@ impl<'a, N: Notify + 'a, T: EventListener> input::ActionContext<T> for ActionCon
 
     #[inline]
     fn size_info(&self) -> SizeInfo {
-        self.display.size_info
+        self.pane_size_info
+    }
+
+    #[inline]
+    fn pane_origin(&self) -> (f64, f64) {
+        self.pane_origin
+    }
+
+    #[inline]
+    fn alt_scroll_locked(&self) -> bool {
+        self.alt_scroll_locked
     }
 
     fn scroll(&mut self, scroll: Scroll) {
@@ -1924,6 +1996,16 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
                         self.ctx.write_to_pty(text.into_bytes());
                     },
                     TerminalEvent::PtyWrite(text) => self.ctx.write_to_pty(text.into_bytes()),
+                    TerminalEvent::Notification { title, body, urgency } => {
+                        let focused = self.ctx.terminal.is_focused;
+                        crate::notify::notify_window(
+                            &self.ctx.display.window,
+                            &title,
+                            &body,
+                            urgency,
+                            focused,
+                        );
+                    },
                     TerminalEvent::MouseCursorDirty => self.reset_mouse_cursor(),
                     TerminalEvent::CursorBlinkingChange => self.ctx.update_cursor_blinking(),
                     TerminalEvent::Exit | TerminalEvent::ChildExit(_) | TerminalEvent::Wakeup => (),
@@ -1933,6 +2015,8 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
                 EventType::Message(_)
                 | EventType::ConfigReload(_)
                 | EventType::CreateWindow(_)
+                | EventType::DetachWorkspace(_)
+                | EventType::AttachToOtherWindow { .. }
                 | EventType::Frame => (),
             },
             WinitEvent::WindowEvent { event, .. } => {
@@ -2072,22 +2156,28 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
 #[derive(Debug, Clone)]
 pub struct EventProxy {
     proxy: EventLoopProxy<Event>,
-    window_id: WindowId,
+    window_id: Arc<parking_lot::RwLock<WindowId>>,
 }
 
 impl EventProxy {
     pub fn new(proxy: EventLoopProxy<Event>, window_id: WindowId) -> Self {
-        Self { proxy, window_id }
+        Self { proxy, window_id: Arc::new(parking_lot::RwLock::new(window_id)) }
+    }
+
+    pub fn retarget(&self, window_id: WindowId) {
+        *self.window_id.write() = window_id;
     }
 
     /// Send an event to the event loop.
     pub fn send_event(&self, event: EventType) {
-        let _ = self.proxy.send_event(Event::new(event, self.window_id));
+        let id = *self.window_id.read();
+        let _ = self.proxy.send_event(Event::new(event, id));
     }
 }
 
 impl EventListener for EventProxy {
     fn send_event(&self, event: TerminalEvent) {
-        let _ = self.proxy.send_event(Event::new(event.into(), self.window_id));
+        let id = *self.window_id.read();
+        let _ = self.proxy.send_event(Event::new(event.into(), id));
     }
 }

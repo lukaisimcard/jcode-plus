@@ -83,6 +83,12 @@ pub trait ActionContext<T: EventListener> {
     fn write_to_pty<B: Into<Cow<'static, [u8]>>>(&self, _data: B) {}
     fn mark_dirty(&mut self) {}
     fn size_info(&self) -> SizeInfo;
+    fn pane_origin(&self) -> (f64, f64) {
+        (0.0, 0.0)
+    }
+    fn alt_scroll_locked(&self) -> bool {
+        false
+    }
     fn copy_selection(&mut self, _ty: ClipboardType) {}
     fn start_selection(&mut self, _ty: SelectionType, _point: Point, _side: Side) {}
     fn toggle_selection(&mut self, _ty: SelectionType, _point: Point, _side: Side) {}
@@ -454,7 +460,10 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
     pub fn mouse_moved(&mut self, position: PhysicalPosition<f64>) {
         let size_info = self.ctx.size_info();
 
-        let (x, y) = position.into();
+        let (ox, oy) = self.ctx.pane_origin();
+        let (raw_x, raw_y): (f64, f64) = position.into();
+        let x = (raw_x - ox) as i32;
+        let y = (raw_y - oy) as i32;
 
         let lmb_pressed = self.ctx.mouse().left_button_state == ElementState::Pressed;
         let rmb_pressed = self.ctx.mouse().right_button_state == ElementState::Pressed;
@@ -798,22 +807,31 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
             .mode()
             .contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL)
             && !self.ctx.modifiers().state().shift_key()
+            || (cfg!(windows)
+                && self.ctx.terminal().mode().contains(TermMode::ALT_SCREEN)
+                && !self.ctx.alt_scroll_locked()
+                && !self.ctx.modifiers().state().shift_key())
         {
             // The chars here are the same as for the respective arrow keys.
             let line_cmd = if is_scroll_up { b'A' } else { b'B' };
             let column_cmd = if new_scroll_x_px > 0. { b'D' } else { b'C' };
+            let prefix = if self.ctx.terminal().mode().contains(TermMode::APP_CURSOR) {
+                b'O'
+            } else {
+                b'['
+            };
 
             let mut content = Vec::with_capacity(3 * (lines + columns));
 
             for _ in 0..lines {
                 content.push(0x1b);
-                content.push(b'O');
+                content.push(prefix);
                 content.push(line_cmd);
             }
 
             for _ in 0..columns {
                 content.push(0x1b);
-                content.push(b'O');
+                content.push(prefix);
                 content.push(column_cmd);
             }
 
