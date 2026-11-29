@@ -396,6 +396,8 @@ impl WindowContext {
             }
         }
 
+        // Deliver finished folder-picker results (woken via Wakeup from the picker thread).
+        self.workspace.poll_projects(&self.config, &self.display.size_info);
         self.workspace.compute_layout_and_resize_ptys(&self.display.size_info);
         let overlay = self.workspace.build_overlay(&self.display.size_info, &self.config);
         self.display.set_workspace_overlay(overlay);

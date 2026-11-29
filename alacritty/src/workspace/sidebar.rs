@@ -1,15 +1,13 @@
 //! Minimal collapsible left studio sidebar: workspaces, recent jcode sessions,
 //! and quick views.
 
-use std::fs;
 use std::path::PathBuf;
-use std::time::{Duration, Instant, SystemTime};
-
-use serde_json::Value;
+use std::time::{Duration, Instant};
 
 use crate::display::{OverlayRect, OverlayTextLine};
 use crate::workspace::info_pane::InfoKind;
 use crate::workspace::layout::PaneRect;
+use crate::workspace::projects::{self, ProjectHit, ProjectsView, SectionMetrics};
 use crate::workspace::theme::StudioPalette;
 
 #[derive(Clone, Debug)]
@@ -17,6 +15,7 @@ pub struct RecentSessionItem {
     pub id: String,
     pub label: String,
     pub updated_secs: u64,
+    pub working_dir: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
@@ -37,6 +36,7 @@ pub enum SidebarHit {
     SplitRight,
     SplitDown,
     CycleTheme,
+    Project(ProjectHit),
 }
 
 #[derive(Clone, Debug)]
@@ -51,6 +51,10 @@ pub struct SidebarLayout {
     zones: Vec<HitZone>,
     cached_sessions: Vec<RecentSessionItem>,
     last_scan: Instant,
+    /// PROJECTS section snapshot, set by `Workspace::sync_projects_view` each frame.
+    pub projects: Option<ProjectsView>,
+    /// Active project: RECENT only lists sessions that ran in this folder.
+    project_filter: Option<PathBuf>,
 }
 
 impl Default for SidebarLayout {
@@ -60,6 +64,8 @@ impl Default for SidebarLayout {
             zones: Vec::new(),
             cached_sessions: Vec::new(),
             last_scan: Instant::now() - Duration::from_secs(60),
+            projects: None,
+            project_filter: None,
         }
     }
 }
@@ -75,6 +81,23 @@ impl SidebarLayout {
         }
         self.last_scan = Instant::now();
         self.cached_sessions = scan_recent_sessions(jcode_home);
+    }
+
+    /// Group RECENT sessions under the active project folder.
+    pub fn set_project_filter(&mut self, dir: Option<PathBuf>) {
+        self.project_filter = dir;
+    }
+
+    fn visible_sessions(&self) -> Vec<&RecentSessionItem> {
+        self.cached_sessions
+            .iter()
+            .filter(|s| match (&self.project_filter, &s.working_dir) {
+                (Some(f), Some(w)) => projects::same_path(f, w),
+                (Some(_), None) => false,
+                (None, _) => true,
+            })
+            .take(6)
+            .collect()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -160,6 +183,16 @@ impl SidebarLayout {
             cur_y += cta_h + 14.0;
         }
 
+        // Section 0: PROJECTS (owned by workspace/projects.rs).
+        if let Some(view) = self.projects.take() {
+            let metrics =
+                SectionMetrics { pad_x, inner_w, row_h, cell_w, cell_h, limit_y };
+            let mut zones = Vec::new();
+            cur_y = projects::build_section(&view, &metrics, cur_y, pal, rects, text, &mut zones);
+            self.zones.extend(zones.into_iter().map(|(rect, hit)| HitZone { rect, hit }));
+            self.projects = Some(view);
+        }
+
         // Section 1: WORKSPACES
         if cur_y + cell_h + 4.0 < limit_y {
             text.push(OverlayTextLine {
@@ -223,7 +256,9 @@ impl SidebarLayout {
         }
 
         // Section 2: RECENT SESSIONS (live from ~/.jcode/sessions/)
-        if !self.cached_sessions.is_empty() && cur_y + cell_h + row_h < limit_y {
+        let recent: Vec<(String, String)> =
+            self.visible_sessions().into_iter().map(|s| (s.id.clone(), s.label.clone())).collect();
+        if !recent.is_empty() && cur_y + cell_h + row_h < limit_y {
             text.push(OverlayTextLine {
                 x: pad_x,
                 y: cur_y,
@@ -233,12 +268,12 @@ impl SidebarLayout {
             });
             cur_y += (cell_h + 6.0).round();
 
-            for sess in self.cached_sessions.iter().take(6) {
+            for (id, label) in recent {
                 if cur_y + row_h >= limit_y {
                     break;
                 }
                 let r = PaneRect::new(pad_x, cur_y, inner_w, row_h);
-                let line: String = format!("  {}", sess.label).chars().take(max_chars).collect();
+                let line: String = format!("  {label}").chars().take(max_chars).collect();
                 text.push(OverlayTextLine {
                     x: (r.x + 2.0).round(),
                     y: (cur_y + (row_h - cell_h) * 0.5).round().max(cur_y + 1.0),
@@ -248,7 +283,7 @@ impl SidebarLayout {
                 });
                 self.zones.push(HitZone {
                     rect: r,
-                    hit: SidebarHit::ResumeSession(sess.id.clone()),
+                    hit: SidebarHit::ResumeSession(id),
                 });
                 cur_y += row_h + 1.0;
             }
@@ -312,52 +347,20 @@ impl SidebarLayout {
 }
 
 fn scan_recent_sessions(jcode_home: Option<&PathBuf>) -> Vec<RecentSessionItem> {
-    let base = jcode_home
-        .cloned()
-        .or_else(|| home::home_dir().map(|h| h.join(".jcode")))
-        .unwrap_or_else(|| PathBuf::from(".jcode"));
-    let sessions_dir = base.join("sessions");
-    let Ok(entries) = fs::read_dir(sessions_dir) else {
-        return Vec::new();
-    };
-    // Sort by mtime first and only read the newest 10 files so sidebar stays instant.
-    let mut files: Vec<(u64, PathBuf)> = entries
-        .flatten()
-        .filter_map(|entry| {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("json") {
-                return None;
-            }
-            let secs = entry
-                .metadata()
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_secs());
-            Some((secs, path))
-        })
-        .collect();
-    files.sort_by(|a, b| b.0.cmp(&a.0));
-    files.truncate(10);
-
-    let mut items = Vec::with_capacity(files.len());
-    for (updated_secs, path) in files {
-        let Ok(raw) = fs::read_to_string(&path) else { continue };
-        let Ok(v) = serde_json::from_str::<Value>(&raw) else { continue };
-        let id = v
-            .get("id")
-            .and_then(|s| s.as_str())
-            .map(str::to_string)
-            .unwrap_or_else(|| {
+    // Head/tail reads only (session files can be tens of MB). Read enough files to still fill
+    // RECENT after grouping by the active project.
+    let mut files = projects::session_files(jcode_home.map(PathBuf::as_path));
+    files.truncate(60);
+    files
+        .into_iter()
+        .filter_map(|(updated_secs, path)| {
+            let meta = projects::read_session_meta(&path)?;
+            let id = meta.id.unwrap_or_else(|| {
                 path.file_stem().and_then(|s| s.to_str()).unwrap_or("session").to_string()
             });
-        let title = v
-            .get("title")
-            .or_else(|| v.get("short_name"))
-            .and_then(|s| s.as_str())
-            .unwrap_or(&id)
-            .replace('\n', " ");
-        items.push(RecentSessionItem { id, label: title, updated_secs });
-    }
-    items
+            let label = meta.title.unwrap_or_else(|| id.clone()).replace('\n', " ");
+            let working_dir = meta.working_dir.map(PathBuf::from);
+            Some(RecentSessionItem { id, label, updated_secs, working_dir })
+        })
+        .collect()
 }

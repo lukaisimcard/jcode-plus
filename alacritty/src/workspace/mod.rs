@@ -38,6 +38,7 @@ pub mod info_pane;
 pub mod layout;
 pub mod model_picker;
 pub mod models;
+pub mod projects;
 pub mod sidebar;
 pub mod status_bar;
 pub mod tab_bar;
@@ -322,6 +323,8 @@ pub struct Workspace {
     pub git_branch: chrome::GitBranchCache,
     /// Top-bar model picker pill + dropdown.
     pub model_picker: model_picker::ModelPicker,
+    /// Project folders (sidebar PROJECTS, folder picker, new-project input).
+    pub projects: projects::ProjectsState,
 }
 
 impl Workspace {
@@ -378,6 +381,7 @@ impl Workspace {
             hover_dirty: false,
             git_branch: chrome::GitBranchCache::default(),
             model_picker: Default::default(),
+            projects: Default::default(),
         }
     }
 
@@ -412,6 +416,7 @@ impl Workspace {
             hover_dirty: false,
             git_branch: chrome::GitBranchCache::default(),
             model_picker: Default::default(),
+            projects: Default::default(),
         }
     }
 
@@ -1211,6 +1216,7 @@ impl Workspace {
 
         // Collapsible left T3-inspired sidebar.
         if self.profile.show_sidebar && sidebar_rect.width >= 80.0 {
+            self.sync_projects_view();
             let side_tabs: Vec<SidebarTabItem<'_>> = self
                 .tabs
                 .iter()
@@ -1333,6 +1339,9 @@ impl Workspace {
             return WorkspaceInputResult::Ignored;
         }
         let mods = modifiers.state();
+        if self.projects_handle_key(key, config, window_size, window_id, proxy) {
+            return WorkspaceInputResult::Consumed;
+        }
         if self.model_picker_key(&key.logical_key, &mods) {
             return WorkspaceInputResult::Consumed;
         }
@@ -1656,6 +1665,9 @@ impl Workspace {
                     },
                     SidebarHit::CycleTheme => {
                         self.apply_studio_action("custom:theme");
+                    },
+                    SidebarHit::Project(hit) => {
+                        self.handle_project_hit(hit, config, window_size, window_id, proxy);
                     },
                 }
             }
