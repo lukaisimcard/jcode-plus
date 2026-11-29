@@ -91,7 +91,13 @@ struct CachedTitle {
     title: String,
     /// Session file size when summarized.
     len: u64,
+    /// Prompt version; older titles are regenerated.
+    #[serde(default)]
+    v: u32,
 }
+
+/// Bump when the summary prompt changes meaningfully.
+const PROMPT_VERSION: u32 = 2;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct CachedProject {
@@ -261,6 +267,11 @@ fn scan(home: Option<PathBuf>) {
         }
         if let Some(mut m) = read_meta(path) {
             m.mtime = *mtime;
+            if is_orphan_summary(&m) {
+                // Leftover from an interrupted summary run (ours: carries the marker).
+                delete_summary_session(&m.id);
+                continue;
+            }
             metas.push((path.clone(), m));
         }
     }
@@ -339,8 +350,9 @@ fn scan(home: Option<PathBuf>) {
                 let needs = match st.store.threads.get(&t.id) {
                     None => true,
                     Some(c) => {
-                        len > c.len.saturating_mul(RESUMMARIZE_FACTOR)
-                            && len - c.len >= RESUMMARIZE_MIN
+                        c.v < PROMPT_VERSION
+                            || (len > c.len.saturating_mul(RESUMMARIZE_FACTOR)
+                                && len - c.len >= RESUMMARIZE_MIN)
                     },
                 };
                 if needs && !st.failed.contains(&job) {
@@ -442,7 +454,9 @@ fn summarize_thread(id: &str) -> bool {
         return false;
     };
     let mut st = state();
-    st.store.threads.insert(id.to_string(), CachedTitle { title: title.clone(), len: meta.len });
+    st.store
+        .threads
+        .insert(id.to_string(), CachedTitle { title: title.clone(), len: meta.len, v: PROMPT_VERSION });
     let mut threads: Vec<ThreadInfo> = (*st.threads).clone();
     if let Some(t) = threads.iter_mut().find(|t| t.id == id) {
         t.summary = title;
@@ -494,9 +508,10 @@ fn summarize_project(key: &str) -> bool {
 
 fn thread_prompt(m: &RawMeta, folder: &str) -> String {
     let mut p = format!(
-        "{SUMMARY_MARKER} Give a 3 to 7 word title summarizing what this coding-agent thread is \
-         about (like \"Model picker for jcode+\" or \"Fix ConPTY image passthrough\"). No quotes, \
-         no trailing punctuation, Title Case.\nProject folder: {folder}\n"
+        "{SUMMARY_MARKER} Give a 3 to 7 word title summarizing the actual task or topic of this \
+         coding-agent thread (like \"Model picker for jcode+\" or \"Fix ConPTY image passthrough\"). \
+         Never use generic words like Resume, Continue, Previous, Session or Work; name the concrete \
+         feature, bug, or goal. No quotes, no trailing punctuation, Title Case.\nProject folder: {folder}\n"
     );
     let mut budget = 1800usize;
     for (i, t) in m.user_texts.iter().enumerate() {
@@ -508,8 +523,8 @@ fn thread_prompt(m: &RawMeta, folder: &str) -> String {
         }
     }
     if let Some(last) = &m.last_text {
-        let last: String = last.chars().take(400).collect();
-        p.push_str(&format!("Latest activity: {last}\n"));
+        let last: String = last.chars().take(1200).collect();
+        p.push_str(&format!("Most recent activity in the thread: {last}\n"));
     }
     p.push_str("Reply with ONLY the title.");
     p
@@ -680,7 +695,7 @@ fn parse_meta(head: &str, tail: &str) -> RawMeta {
     let mut user_texts = Vec::new();
     let pat = "\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"";
     let mut pos = header_end;
-    while user_texts.len() < 3 {
+    while user_texts.len() < 5 {
         let Some(off) = head[pos..].find(pat) else { break };
         let start = pos + off + pat.len();
         let (text, _) = decode_json_string(&head[start..]);
@@ -692,9 +707,22 @@ fn parse_meta(head: &str, tail: &str) -> RawMeta {
         user_texts.push(t.chars().take(USER_TEXT_CHARS).collect());
     }
     let last_text = {
+        // Last few text snippets (user or assistant) near the end of the thread.
         let pat = "\"type\":\"text\",\"text\":\"";
         let src = if tail.is_empty() { head } else { tail };
-        src.rfind(pat).map(|i| decode_json_string(&src[i + pat.len()..]).0)
+        let mut out: Vec<String> = Vec::new();
+        let mut end = src.len();
+        while out.len() < 4 {
+            let Some(i) = src[..end].rfind(pat) else { break };
+            let (t, _) = decode_json_string(&src[i + pat.len()..]);
+            end = i;
+            let t = clean_ws(&t);
+            if t.len() >= 12 && !t.starts_with("<system-reminder>") {
+                out.push(t.chars().take(300).collect());
+            }
+        }
+        out.reverse();
+        (!out.is_empty()).then(|| out.join(" | "))
     };
 
     RawMeta {
@@ -754,6 +782,14 @@ fn decode_json_string(s: &str) -> (String, bool) {
         }
     }
     (out, false)
+}
+
+/// A summary session (marker in title/first prompt) untouched for 2+ minutes.
+fn is_orphan_summary(m: &RawMeta) -> bool {
+    let ours = m.title.starts_with(SUMMARY_MARKER)
+        || m.user_texts.first().is_some_and(|t| t.starts_with(SUMMARY_MARKER));
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    ours && now.saturating_sub(m.mtime) > 120
 }
 
 /// Swarm workers, headless probes, and our own summary sessions are hidden from thread lists.
