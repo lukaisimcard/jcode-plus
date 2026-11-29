@@ -53,6 +53,11 @@ pub struct Shell {
 }
 
 impl Shell {
+    pub fn with_extra_args(mut self, extra: Vec<String>) -> Self {
+        self.args.extend(extra);
+        self
+    }
+
     pub fn new(program: String, args: Vec<String>) -> Self {
         Self { program, args }
     }

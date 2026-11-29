@@ -1,9 +1,8 @@
-//! Sortable, draggable top tab bar rendered via WorkspaceRenderOverlay.
+//! T3-inspired top application bar & sortable workspace tabs rendered via WorkspaceRenderOverlay.
 
-use crate::config::UiConfig;
-use crate::display::color::Rgb;
 use crate::display::{OverlayRect, OverlayTextLine};
 use crate::workspace::layout::PaneRect;
+use crate::workspace::theme::StudioPalette;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TabSortMode {
@@ -44,10 +43,13 @@ pub struct TabChip<'a> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TabBarHit {
+    ToggleSidebar,
     SelectTab(usize),
     CloseTab(usize),
     NewTerminalTab,
-    NewInfoTab,
+    SplitRight,
+    SplitDown,
+    OpenCustomize,
     CycleSort,
     DetachActive,
 }
@@ -65,10 +67,15 @@ pub struct TabBarLayout {
 }
 
 impl TabBarLayout {
+    pub fn height_for_cell(cell_h: f32) -> f32 {
+        (cell_h + 14.0).max(32.0)
+    }
+
     pub fn hit_test(&self, px: f32, py: f32) -> Option<TabBarHit> {
         self.zones.iter().find(|z| z.rect.contains(px, py)).map(|z| z.hit)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn build(
         &mut self,
         window_width: f32,
@@ -76,105 +83,205 @@ impl TabBarLayout {
         cell_h: f32,
         chips: &[TabChip<'_>],
         sort_mode: TabSortMode,
-        config: &UiConfig,
+        sidebar_open: bool,
+        pal: &StudioPalette,
         rects: &mut Vec<OverlayRect>,
         text: &mut Vec<OverlayTextLine>,
     ) {
         self.zones.clear();
-        let bar_h = (cell_h + 6.0).max(20.0);
+        let bar_h = Self::height_for_cell(cell_h);
         self.height_px = bar_h;
+        let text_y = ((bar_h - cell_h) * 0.5).max(3.0);
 
-        let bg = config.colors.primary.background;
-        let bar_bg = Rgb::new(bg.r.saturating_add(10), bg.g.saturating_add(10), bg.b.saturating_add(16));
-        let active_bg = Rgb::new(bg.r.saturating_add(34), bg.g.saturating_add(40), bg.b.saturating_add(58));
-        let pill_bg = Rgb::new(bg.r.saturating_add(20), bg.g.saturating_add(22), bg.b.saturating_add(30));
+        // Top studio header background + 1px hairline bottom border.
+        rects.push(OverlayRect {
+            x: 0.0,
+            y: 0.0,
+            width: window_width,
+            height: bar_h - 1.0,
+            color: pal.topbar_bg,
+            alpha: 1.0,
+        });
+        rects.push(OverlayRect {
+            x: 0.0,
+            y: bar_h - 1.0,
+            width: window_width,
+            height: 1.0,
+            color: pal.border,
+            alpha: 1.0,
+        });
 
-        rects.push(OverlayRect { x: 0.0, y: 0.0, width: window_width, height: bar_h, color: bar_bg, alpha: 1.0 });
+        // Leftmost brand + sidebar toggle pill: `◈ jcode+`
+        let brand_label = if sidebar_open { " ◈ jcode+  ◧ " } else { " ◈ jcode+  ▸ " };
+        let brand_w = (brand_label.chars().count() as f32) * cell_w + 10.0;
+        let brand_bg = if sidebar_open { pal.pill_active_bg } else { pal.pill_bg };
+        let brand_rect = PaneRect::new(8.0, 4.0, brand_w, bar_h - 9.0);
+        rects.push(OverlayRect {
+            x: brand_rect.x,
+            y: brand_rect.y,
+            width: brand_rect.width,
+            height: brand_rect.height,
+            color: pal.border,
+            alpha: 1.0,
+        });
+        rects.push(OverlayRect {
+            x: brand_rect.x + 1.0,
+            y: brand_rect.y + 1.0,
+            width: (brand_rect.width - 2.0).max(1.0),
+            height: (brand_rect.height - 2.0).max(1.0),
+            color: brand_bg,
+            alpha: 1.0,
+        });
+        // Accent bar on left edge of brand pill.
+        rects.push(OverlayRect {
+            x: brand_rect.x + 1.0,
+            y: brand_rect.y + 1.0,
+            width: 3.0,
+            height: (brand_rect.height - 2.0).max(1.0),
+            color: pal.accent,
+            alpha: 1.0,
+        });
+        text.push(OverlayTextLine {
+            x: brand_rect.x + 6.0,
+            y: text_y,
+            text: brand_label.to_string(),
+            fg: pal.text_primary,
+            bg: brand_bg,
+        });
+        self.zones.push(HitZone { rect: brand_rect, hit: TabBarHit::ToggleSidebar });
 
-        // Right-side action pills: [Detach] [Sort: X] [+Info] [+]
+        // Right-side studio action pills.
         let controls = [
-            (format!("[Detach]"), TabBarHit::DetachActive),
-            (format!("[Sort:{}]", sort_mode.label()), TabBarHit::CycleSort),
-            ("[+Info]".to_string(), TabBarHit::NewInfoTab),
-            ("[+]".to_string(), TabBarHit::NewTerminalTab),
+            ("Detach".to_string(), TabBarHit::DetachActive, pal.text_muted),
+            (format!("Sort:{}", sort_mode.label()), TabBarHit::CycleSort, pal.text_muted),
+            ("Customize".to_string(), TabBarHit::OpenCustomize, pal.accent_alt),
+            ("- Split".to_string(), TabBarHit::SplitDown, pal.text_primary),
+            ("| Split".to_string(), TabBarHit::SplitRight, pal.text_primary),
+            ("+ New".to_string(), TabBarHit::NewTerminalTab, pal.accent),
         ];
 
-        let mut right_x = window_width - 4.0;
-        for (label, hit) in controls {
-            let w = (label.chars().count() as f32) * cell_w + 8.0;
-            right_x -= w + 4.0;
-            if right_x < 120.0 {
+        let mut right_x = window_width - 8.0;
+        let min_tabs_end = brand_rect.x + brand_rect.width + 12.0;
+        for (label, hit, fg) in controls {
+            let text_chars = label.chars().count() as f32;
+            let w = text_chars * cell_w + 16.0;
+            if right_x - w < min_tabs_end + 80.0 {
                 break;
             }
-            let r = PaneRect::new(right_x, 2.0, w, bar_h - 4.0);
-            rects.push(OverlayRect { x: r.x, y: r.y, width: r.width, height: r.height, color: pill_bg, alpha: 1.0 });
+            right_x -= w + 6.0;
+            let r = PaneRect::new(right_x, 5.0, w, bar_h - 11.0);
+            rects.push(OverlayRect {
+                x: r.x,
+                y: r.y,
+                width: r.width,
+                height: r.height,
+                color: pal.border,
+                alpha: 1.0,
+            });
+            rects.push(OverlayRect {
+                x: r.x + 1.0,
+                y: r.y + 1.0,
+                width: (r.width - 2.0).max(1.0),
+                height: (r.height - 2.0).max(1.0),
+                color: pal.pill_bg,
+                alpha: 1.0,
+            });
             text.push(OverlayTextLine {
-                x: r.x + 4.0,
-                y: 3.0,
+                x: r.x + 8.0,
+                y: text_y,
                 text: label,
-                fg: config.colors.normal.cyan,
-                bg: pill_bg,
+                fg,
+                bg: pal.pill_bg,
             });
             self.zones.push(HitZone { rect: r, hit });
         }
 
-        // Left-side tab chips.
-        let mut cur_x = 4.0;
-        let max_tab_x = (right_x - 8.0).max(80.0);
+        // Workspace tab pills between brand badge and right-side actions.
+        let mut cur_x = brand_rect.x + brand_rect.width + 12.0;
+        let max_tab_x = (right_x - 10.0).max(cur_x);
         for chip in chips {
-            if cur_x >= max_tab_x {
+            if cur_x + cell_w * 5.0 >= max_tab_x {
                 break;
             }
-            let badge = if chip.has_unread { "*" } else { "" };
-            let short_title: String = chip.title.chars().take(16).collect();
-            let label = format!(" {}:{}{}{} ", chip.index + 1, chip.kind_tag, short_title, badge);
-            let close_str = "x ";
+            let dot = if chip.has_unread {
+                "● "
+            } else if chip.active {
+                "◆ "
+            } else {
+                "○ "
+            };
+            let short_title: String = chip.title.chars().take(18).collect();
+            let label = format!(" {dot}{}{short_title} ", chip.kind_tag);
+            let close_str = "× ";
             let label_w = (label.chars().count() as f32) * cell_w;
-            let close_w = (close_str.chars().count() as f32) * cell_w;
-            let total_w = (label_w + close_w + 4.0).min(max_tab_x - cur_x);
+            let close_w = (close_str.chars().count() as f32) * cell_w + 4.0;
+            let total_w = (label_w + close_w + 6.0).min(max_tab_x - cur_x);
             if total_w < cell_w * 4.0 {
                 break;
             }
 
-            let chip_bg = if chip.active { active_bg } else { pill_bg };
-            let chip_fg = if chip.active { config.colors.normal.white } else { config.colors.primary.foreground };
-            let r = PaneRect::new(cur_x, 2.0, total_w, bar_h - 4.0);
-            rects.push(OverlayRect { x: r.x, y: r.y, width: r.width, height: r.height, color: chip_bg, alpha: 1.0 });
+            let chip_bg = if chip.active { pal.pill_active_bg } else { pal.pill_bg };
+            let border_col = if chip.active { pal.accent } else { pal.border };
+            let chip_fg = if chip.active { pal.text_primary } else { pal.text_muted };
+            let r = PaneRect::new(cur_x, 4.0, total_w, bar_h - 9.0);
+
+            rects.push(OverlayRect {
+                x: r.x,
+                y: r.y,
+                width: r.width,
+                height: r.height,
+                color: border_col,
+                alpha: 1.0,
+            });
+            rects.push(OverlayRect {
+                x: r.x + 1.0,
+                y: r.y + 1.0,
+                width: (r.width - 2.0).max(1.0),
+                height: (r.height - 2.0).max(1.0),
+                color: chip_bg,
+                alpha: 1.0,
+            });
             if chip.active {
                 rects.push(OverlayRect {
                     x: r.x,
-                    y: bar_h - 2.0,
+                    y: bar_h - 3.0,
                     width: r.width,
                     height: 2.0,
-                    color: config.colors.normal.cyan,
+                    color: pal.accent,
                     alpha: 1.0,
                 });
             }
 
-            let max_chars = ((total_w - close_w) / cell_w).floor().max(1.0) as usize;
+            let max_chars = ((total_w - close_w - 4.0) / cell_w).floor().max(1.0) as usize;
             let drawn_label: String = label.chars().take(max_chars).collect();
-            text.push(OverlayTextLine { x: cur_x + 2.0, y: 3.0, text: drawn_label, fg: chip_fg, bg: chip_bg });
+            text.push(OverlayTextLine {
+                x: cur_x + 4.0,
+                y: text_y,
+                text: drawn_label,
+                fg: chip_fg,
+                bg: chip_bg,
+            });
             self.zones.push(HitZone {
-                rect: PaneRect::new(cur_x, 2.0, (total_w - close_w).max(4.0), bar_h - 4.0),
+                rect: PaneRect::new(cur_x, r.y, (total_w - close_w).max(4.0), r.height),
                 hit: TabBarHit::SelectTab(chip.index),
             });
 
             if total_w > close_w + cell_w * 3.0 {
                 let close_x = cur_x + total_w - close_w;
                 text.push(OverlayTextLine {
-                    x: close_x,
-                    y: 3.0,
+                    x: close_x + 2.0,
+                    y: text_y,
                     text: close_str.to_string(),
-                    fg: config.colors.normal.red,
+                    fg: if chip.active { pal.text_muted } else { pal.border },
                     bg: chip_bg,
                 });
                 self.zones.push(HitZone {
-                    rect: PaneRect::new(close_x, 2.0, close_w, bar_h - 4.0),
+                    rect: PaneRect::new(close_x, r.y, close_w, r.height),
                     hit: TabBarHit::CloseTab(chip.index),
                 });
             }
 
-            cur_x += total_w + 4.0;
+            cur_x += total_w + 6.0;
         }
     }
 }

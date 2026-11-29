@@ -1,6 +1,6 @@
 #define IDI_ICON 0x101
 
-IDI_ICON ICON "alacritty.ico"
+IDI_ICON ICON "jcode-plus.ico"
 
 #define RT_MANIFEST 24
 #define APP_MANIFEST 1

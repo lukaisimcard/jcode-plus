@@ -1,4 +1,4 @@
-//! Sortable information pane views (Sessions, Graphics, Tasks, Diagnostics).
+//! Sortable information & customization pane views (Sessions, Tasks, Graphics, Customize, Diagnostics).
 
 use std::cmp::Ordering;
 use std::fs;
@@ -7,16 +7,16 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
-use crate::config::UiConfig;
-use crate::display::color::Rgb;
 use crate::display::{OverlayRect, OverlayTextLine};
 use crate::workspace::layout::PaneRect;
+use crate::workspace::theme::{StudioPalette, StudioProfile};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InfoKind {
     Sessions,
     Tasks,
     Graphics,
+    Customize,
     Diagnostics,
 }
 
@@ -26,6 +26,7 @@ impl InfoKind {
             Self::Sessions => "Sessions",
             Self::Tasks => "Tasks",
             Self::Graphics => "Images",
+            Self::Customize => "Customize",
             Self::Diagnostics => "Diagnostics",
         }
     }
@@ -34,7 +35,8 @@ impl InfoKind {
         match self {
             Self::Sessions => Self::Tasks,
             Self::Tasks => Self::Graphics,
-            Self::Graphics => Self::Diagnostics,
+            Self::Graphics => Self::Customize,
+            Self::Customize => Self::Diagnostics,
             Self::Diagnostics => Self::Sessions,
         }
     }
@@ -97,8 +99,9 @@ pub struct InfoContextSnapshot {
     pub open_tabs: usize,
     pub open_panes: usize,
     pub alt_scroll_locked: bool,
-    pub active_images: Vec<(u32, u32, u32, usize, usize)>, // (id, w, h, cols, rows)
+    pub active_images: Vec<(u32, u32, u32, usize, usize)>,
     pub jcode_home: Option<PathBuf>,
+    pub profile: StudioProfile,
 }
 
 #[derive(Clone, Debug)]
@@ -149,7 +152,7 @@ impl InfoPane {
         match self.kind {
             InfoKind::Sessions => {
                 self.columns = vec!["Name", "Title", "Model", "Msgs", "Updated"];
-                self.col_widths = vec![12, 34, 20, 6, 16];
+                self.col_widths = vec![12, 34, 20, 6, 14];
                 self.sort_col = 4;
                 self.sort_order = SortOrder::Desc;
             },
@@ -165,9 +168,15 @@ impl InfoPane {
                 self.sort_col = 0;
                 self.sort_order = SortOrder::Asc;
             },
+            InfoKind::Customize => {
+                self.columns = vec!["Setting", "Value", "Click / Enter to Change"];
+                self.col_widths = vec![20, 18, 42];
+                self.sort_col = 0;
+                self.sort_order = SortOrder::Asc;
+            },
             InfoKind::Diagnostics => {
                 self.columns = vec!["Metric", "Value", "Detail"];
-                self.col_widths = vec![22, 18, 38];
+                self.col_widths = vec![22, 18, 40];
                 self.sort_col = 0;
                 self.sort_order = SortOrder::Asc;
             },
@@ -201,6 +210,12 @@ impl InfoPane {
     }
 
     pub fn apply_sort(&mut self) {
+        if self.kind == InfoKind::Customize {
+            if self.selected >= self.rows.len() {
+                self.selected = self.rows.len().saturating_sub(1);
+            }
+            return;
+        }
         let col = self.sort_col;
         let order = self.sort_order;
         self.rows.sort_by(|a, b| {
@@ -280,10 +295,34 @@ impl InfoPane {
                     });
                 }
             },
+            InfoKind::Customize => {
+                let p = &ctx.profile;
+                let items = [
+                    ("Theme Preset", p.theme.name().to_string(), "Cycle T3 Obsidian / Midnight / Emerald / Ember / Daylight", "custom:theme"),
+                    ("Accent Color", p.accent.label().to_string(), "Cycle accent highlight (Theme / Indigo / Cyan / Mint / Amber / Rose)", "custom:accent"),
+                    ("Font Size (+)", format!("{:.2} pt", p.font_size_px), "Increase workspace & terminal font size by 0.75 pt", "custom:font_up"),
+                    ("Font Size (-)", format!("{:.2} pt", p.font_size_px), "Decrease workspace & terminal font size by 0.75 pt", "custom:font_down"),
+                    ("Left Sidebar", on_off(p.show_sidebar).to_string(), "Show/hide the T3-style session & view navigation rail", "custom:sidebar"),
+                    ("Top Header Bar", on_off(p.show_top_bar).to_string(), "Show/hide the top workspace tab & action bar", "custom:topbar"),
+                    ("Bottom Status Bar", on_off(p.show_status_bar).to_string(), "Show/hide the bottom customizer & status strip", "custom:statusbar"),
+                    ("Pane Headers", on_off(p.show_pane_headers).to_string(), "Show/hide per-pane studio card title bars", "custom:headers"),
+                    ("Window Opacity", format!("{:.0}%", p.opacity * 100.0), "Cycle opacity (100% / 95% / 90% / 85%)", "custom:opacity"),
+                    ("ConPTY Wheel Mode", if ctx.alt_scroll_locked { "Scrollback" } else { "App Mouse" }.to_string(), "Toggle whether mouse wheel scrolls jcode vs raw scrollback", "custom:wheel"),
+                    ("Save Studio Config", "studio.toml".to_string(), "Persist theme, font, and layout settings to disk", "custom:save"),
+                ];
+                for (setting, value, desc, action) in items {
+                    self.rows.push(InfoRow {
+                        cells: vec![setting.to_string(), value, desc.to_string()],
+                        sort_keys: vec![],
+                        payload: Some(action.to_string()),
+                    });
+                }
+            },
             InfoKind::Diagnostics => {
                 let items = [
-                    ("TERM_PROGRAM", "jcode+".to_string(), "Kitty graphics + OSC 9/99 enabled".to_string()),
-                    ("Tabs Open", ctx.open_tabs.to_string(), "Ctrl+Shift+T new, Ctrl+Shift+D detach".to_string()),
+                    ("Application", "jcode+ Studio".to_string(), "Standalone GPU workspace (Kitty graphics + OSC 9/99)".to_string()),
+                    ("Active Theme", ctx.profile.theme.name().to_string(), format!("Accent: {} | Font: {:.1}pt", ctx.profile.accent.label(), ctx.profile.font_size_px)),
+                    ("Workspaces Open", ctx.open_tabs.to_string(), "Ctrl+Shift+T new, Ctrl+Shift+D detach".to_string()),
                     ("Panes Open", ctx.open_panes.to_string(), "Ctrl+Shift+\\ or - to split".to_string()),
                     (
                         "Alt-Screen Scroll",
@@ -348,7 +387,7 @@ impl InfoPane {
                     SortKey::Number(msgs),
                     SortKey::Number(secs),
                 ],
-                payload: (!session_id.is_empty()).then(|| format!("jcode --resume {session_id}")),
+                payload: (!session_id.is_empty()).then(|| format!("resume:{session_id}")),
             });
         }
     }
@@ -388,64 +427,54 @@ impl InfoPane {
         }
     }
 
-    /// Handle click inside pane; returns `true` if handled (e.g. header sort or row select).
-    pub fn handle_click(&mut self, px: f32, py: f32, rect: PaneRect, cell_w: f32, cell_h: f32) -> bool {
+    /// Handle click inside pane; returns an optional action payload when a row is activated.
+    pub fn handle_click(&mut self, px: f32, py: f32, rect: PaneRect, cell_w: f32, cell_h: f32) -> Option<String> {
         if !rect.contains(px, py) || cell_h <= 0.0 || cell_w <= 0.0 {
-            return false;
+            return None;
         }
         let rel_row = ((py - rect.y) / cell_h).floor() as usize;
         let rel_col = ((px - rect.x) / cell_w).floor() as usize;
 
-        // Row 1 is the column header row: clicking a column sorts by it.
         if rel_row == 1 {
             let mut cursor = 1usize;
             for (idx, &w) in self.col_widths.iter().enumerate() {
                 if rel_col >= cursor && rel_col < cursor + w + 2 {
                     self.sort_by(idx);
-                    return true;
+                    return None;
                 }
                 cursor += w + 2;
             }
-            return true;
+            return None;
         }
 
-        // Row 2+ are data rows.
         if rel_row >= 2 {
             let row_idx = self.scroll_offset + (rel_row - 2);
-            let visible = self.filtered_indices().len();
-            if row_idx < visible {
+            let indices = self.filtered_indices();
+            if let Some(&actual_idx) = indices.get(row_idx) {
                 self.selected = row_idx;
+                return self.rows.get(actual_idx).and_then(|r| r.payload.clone());
             }
-            return true;
         }
-        true
+        None
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn render_overlay(
         &mut self,
         rect: PaneRect,
         cell_w: f32,
         cell_h: f32,
         focused: bool,
-        config: &UiConfig,
+        pal: &StudioPalette,
         rects: &mut Vec<OverlayRect>,
         text: &mut Vec<OverlayTextLine>,
     ) {
-        let bg = config.colors.primary.background;
-        let fg = config.colors.primary.foreground;
-        let accent = if focused { config.colors.normal.cyan } else { config.colors.normal.blue };
-        let header_bg = Rgb::new(
-            bg.r.saturating_add(16),
-            bg.g.saturating_add(16),
-            bg.b.saturating_add(24),
-        );
-        let sel_bg = Rgb::new(
-            bg.r.saturating_add(28),
-            bg.g.saturating_add(34),
-            bg.b.saturating_add(52),
-        );
+        let bg = pal.pane_bg;
+        let fg = pal.text_primary;
+        let accent = if focused { pal.accent } else { pal.accent_alt };
+        let header_bg = pal.pane_header_bg;
+        let sel_bg = pal.pill_active_bg;
 
-        // Background fill for info pane.
         rects.push(OverlayRect {
             x: rect.x,
             y: rect.y,
@@ -461,7 +490,7 @@ impl InfoPane {
             return;
         }
 
-        // Row 0: Title + controls bar.
+        // Row 0: View sub-bar + controls.
         rects.push(OverlayRect {
             x: rect.x,
             y: rect.y,
@@ -471,13 +500,20 @@ impl InfoPane {
             alpha: 1.0,
         });
         let sort_name = self.columns.get(self.sort_col).copied().unwrap_or("-");
-        let title_line = format!(
-            " [{}] Sort: {} {} | [k] View  [s] Col  [r] Order  [Enter] Action{}",
-            self.kind.title(),
-            sort_name,
-            self.sort_order.arrow(),
-            if self.status_hint.is_empty() { String::new() } else { format!(" | {}", self.status_hint) }
-        );
+        let title_line = if self.kind == InfoKind::Customize {
+            format!(
+                " [Customize Studio] Click a row or press Enter · [k] Switch View{}",
+                if self.status_hint.is_empty() { String::new() } else { format!(" · {}", self.status_hint) }
+            )
+        } else {
+            format!(
+                " [{}] Sort: {} {} · [k] View · [s] Col · [r] Order · [Enter] Open/Copy{}",
+                self.kind.title(),
+                sort_name,
+                self.sort_order.arrow(),
+                if self.status_hint.is_empty() { String::new() } else { format!(" · {}", self.status_hint) }
+            )
+        };
         text.push(OverlayTextLine {
             x: rect.x,
             y: rect.y,
@@ -486,8 +522,8 @@ impl InfoPane {
             bg: header_bg,
         });
 
-        // Row 1: Column headers with sort indicator.
-        let col_header_bg = Rgb::new(bg.r.saturating_add(8), bg.g.saturating_add(8), bg.b.saturating_add(14));
+        // Row 1: Column headers.
+        let col_header_bg = pal.sidebar_bg;
         rects.push(OverlayRect {
             x: rect.x,
             y: rect.y + cell_h,
@@ -499,7 +535,7 @@ impl InfoPane {
         let mut header_str = String::from(" ");
         for (i, &col) in self.columns.iter().enumerate() {
             let w = self.col_widths.get(i).copied().unwrap_or(16);
-            let label = if i == self.sort_col {
+            let label = if self.kind != InfoKind::Customize && i == self.sort_col {
                 format!("{col} {}", self.sort_order.arrow())
             } else {
                 col.to_string()
@@ -511,7 +547,7 @@ impl InfoPane {
             x: rect.x,
             y: rect.y + cell_h,
             text: truncate_chars(&header_str, max_cols),
-            fg: config.colors.normal.yellow,
+            fg: pal.text_muted,
             bg: col_header_bg,
         });
 
@@ -532,9 +568,16 @@ impl InfoPane {
             let is_sel = list_idx == self.selected;
             let row_bg = if is_sel { sel_bg } else { bg };
             if is_sel {
-                rects.push(OverlayRect { x: rect.x, y, width: rect.width, height: cell_h, color: row_bg, alpha: 1.0 });
+                rects.push(OverlayRect {
+                    x: rect.x,
+                    y,
+                    width: rect.width,
+                    height: cell_h,
+                    color: row_bg,
+                    alpha: 1.0,
+                });
             }
-            let mut line = String::from(if is_sel { ">" } else { " " });
+            let mut line = String::from(if is_sel { "▸ " } else { "  " });
             for (i, cell) in row.cells.iter().enumerate() {
                 let w = self.col_widths.get(i).copied().unwrap_or(16);
                 line.push_str(&pad_clip(cell, w));
@@ -544,11 +587,15 @@ impl InfoPane {
                 x: rect.x,
                 y,
                 text: truncate_chars(&line, max_cols),
-                fg: if is_sel { config.colors.normal.white } else { fg },
+                fg: if is_sel { pal.accent } else { fg },
                 bg: row_bg,
             });
         }
     }
+}
+
+fn on_off(v: bool) -> &'static str {
+    if v { "On" } else { "Off" }
 }
 
 fn sessions_dir(ctx: &InfoContextSnapshot) -> Option<PathBuf> {
@@ -594,12 +641,22 @@ mod tests {
         pane.rows = vec![
             InfoRow {
                 cells: vec!["#2".into(), "200x200".into(), "4x4".into(), "Kitty".into()],
-                sort_keys: vec![SortKey::Number(2), SortKey::Number(40000), SortKey::Number(16), SortKey::Text("Kitty".into())],
+                sort_keys: vec![
+                    SortKey::Number(2),
+                    SortKey::Number(40000),
+                    SortKey::Number(16),
+                    SortKey::Text("Kitty".into()),
+                ],
                 payload: None,
             },
             InfoRow {
                 cells: vec!["#1".into(), "100x100".into(), "2x2".into(), "Kitty".into()],
-                sort_keys: vec![SortKey::Number(1), SortKey::Number(10000), SortKey::Number(4), SortKey::Text("Kitty".into())],
+                sort_keys: vec![
+                    SortKey::Number(1),
+                    SortKey::Number(10000),
+                    SortKey::Number(4),
+                    SortKey::Text("Kitty".into()),
+                ],
                 payload: None,
             },
         ];

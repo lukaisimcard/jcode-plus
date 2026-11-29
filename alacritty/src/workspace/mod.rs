@@ -1,10 +1,10 @@
-//! Workspace manager: sortable tabs, BSP split panes, detachable/reattachable live panes,
-//! and sortable information views (`InfoPane`).
+//! Workspace manager: T3-inspired studio chrome, collapsible sidebar, sortable tabs,
+//! BSP split panes, framed pane headers, detachable/reattachable live panes, and Info/Customize views.
 
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use winit::event::{ElementState, KeyEvent, Modifiers, MouseButton, MouseScrollDelta};
 use winit::event_loop::EventLoopProxy;
@@ -20,21 +20,27 @@ use alacritty_terminal::tty;
 
 use crate::cli::WindowOptions;
 use crate::config::UiConfig;
-use crate::display::color::Rgb;
-use crate::display::{OverlayRect, PaneViewport, SizeInfo, WorkspaceRenderOverlay};
+use crate::display::{OverlayRect, OverlayTextLine, PaneViewport, SizeInfo, WorkspaceRenderOverlay};
 use crate::event::{Event, EventProxy, InlineSearchState, SearchState};
 use crate::workspace::info_pane::{InfoContextSnapshot, InfoKind, InfoPane};
 use crate::workspace::layout::{
     DividerRect, FocusDirection, PaneId, PaneNode, PaneRect, SplitAxis, TabId, next_pane_id,
     next_tab_id,
 };
-use crate::workspace::tab_bar::{TabBarLayout, TabChip, TabSortMode};
+use crate::workspace::sidebar::{SidebarHit, SidebarLayout, SidebarTabItem};
+use crate::workspace::status_bar::{StatusBarHit, StatusBarLayout};
+use crate::workspace::tab_bar::{TabBarHit, TabBarLayout, TabChip, TabSortMode};
+use crate::workspace::theme::StudioProfile;
 
 pub mod info_pane;
 pub mod layout;
+pub mod sidebar;
+pub mod status_bar;
 pub mod tab_bar;
+pub mod theme;
 
-const DIVIDER_PX: f32 = 3.0;
+const DIVIDER_PX: f32 = 5.0;
+const CANVAS_MARGIN_PX: f32 = 8.0;
 
 /// Live terminal session backing a terminal pane.
 pub struct TerminalPaneData {
@@ -82,6 +88,7 @@ impl Pane {
                 InfoKind::Sessions => "[S] ",
                 InfoKind::Tasks => "[T] ",
                 InfoKind::Graphics => "[I] ",
+                InfoKind::Customize => "[⚙] ",
                 InfoKind::Diagnostics => "[D] ",
             },
         }
@@ -95,9 +102,27 @@ impl Pane {
         proxy: EventLoopProxy<Event>,
         options: Option<&WindowOptions>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::spawn_terminal_with_args(config, size_info, window_id, proxy, options, None, None)
+    }
+
+    /// Spawn a terminal pane optionally passing extra arguments (e.g. `["--resume", id]`) to jcode.
+    pub fn spawn_terminal_with_args(
+        config: &Rc<UiConfig>,
+        size_info: SizeInfo,
+        window_id: WindowId,
+        proxy: EventLoopProxy<Event>,
+        options: Option<&WindowOptions>,
+        extra_args: Option<Vec<String>>,
+        title_override: Option<String>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let mut pty_config = config.pty_config();
         if let Some(opts) = options {
             opts.terminal_options.override_pty_config(&mut pty_config);
+        }
+        if let Some(args) = extra_args {
+            if let Some(shell) = pty_config.shell.take() {
+                pty_config.shell = Some(shell.with_extra_args(args));
+            }
         }
         let event_proxy = EventProxy::new(proxy, window_id);
         let mut term = Term::new(config.term_options(), &size_info, event_proxy.clone());
@@ -129,7 +154,7 @@ impl Pane {
 
         Ok(Self {
             id: next_pane_id(),
-            title: "jcode+".to_string(),
+            title: title_override.unwrap_or_else(|| "jcode".to_string()),
             last_activity: Instant::now(),
             has_unread: false,
             kind: PaneKind::Terminal(TerminalPaneData {
@@ -161,8 +186,7 @@ impl Pane {
     }
 }
 
-/// Live pane/tab payload transferred when detaching a pane or tab into its own OS window
-/// (or re-attaching back into another window).
+/// Live pane/tab payload transferred when detaching a pane or tab into its own OS window.
 pub struct DetachPayload {
     pub title: String,
     pub root: PaneNode,
@@ -204,17 +228,37 @@ impl Tab {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaneHeaderAction {
+    SplitRight(PaneId),
+    SplitDown(PaneId),
+    Detach(PaneId),
+    Close(PaneId),
+    Focus(PaneId),
+}
+
+#[derive(Clone, Debug)]
+struct PaneHeaderHitZone {
+    rect: PaneRect,
+    action: PaneHeaderAction,
+}
+
 pub struct Workspace {
     pub tabs: Vec<Tab>,
     pub active_tab: usize,
     pub panes: HashMap<PaneId, Pane>,
-    pub show_tab_bar: bool,
+    pub profile: StudioProfile,
+    pub profile_dirty: bool,
     pub tab_sort: TabSortMode,
     pub tab_bar: TabBarLayout,
+    pub sidebar: SidebarLayout,
+    pub status_bar: StatusBarLayout,
     pub last_dividers: Vec<DividerRect>,
     pub last_pane_rects: Vec<(PaneId, PaneRect)>,
+    pane_header_hits: Vec<PaneHeaderHitZone>,
     pub dragging_divider: Option<PaneId>,
     pub alt_scroll_locked: bool,
+    save_flash_until: Option<Instant>,
     next_order: u64,
 }
 
@@ -227,13 +271,18 @@ impl Workspace {
             tabs: vec![tab],
             active_tab: 0,
             panes,
-            show_tab_bar: false,
+            profile: StudioProfile::load_or_default(),
+            profile_dirty: true,
             tab_sort: TabSortMode::Manual,
             tab_bar: TabBarLayout::default(),
+            sidebar: SidebarLayout::default(),
+            status_bar: StatusBarLayout::default(),
             last_dividers: Vec::new(),
             last_pane_rects: Vec::new(),
+            pane_header_hits: Vec::new(),
             dragging_divider: None,
             alt_scroll_locked: false,
+            save_flash_until: None,
             next_order: 1,
         }
     }
@@ -251,13 +300,18 @@ impl Workspace {
             tabs: vec![tab],
             active_tab: 0,
             panes: payload.panes,
-            show_tab_bar: false,
+            profile: StudioProfile::load_or_default(),
+            profile_dirty: true,
             tab_sort: TabSortMode::Manual,
             tab_bar: TabBarLayout::default(),
+            sidebar: SidebarLayout::default(),
+            status_bar: StatusBarLayout::default(),
             last_dividers: Vec::new(),
             last_pane_rects: Vec::new(),
+            pane_header_hits: Vec::new(),
             dragging_divider: None,
             alt_scroll_locked: false,
+            save_flash_until: None,
             next_order: 1,
         }
     }
@@ -285,8 +339,6 @@ impl Workspace {
         })
     }
 
-    /// Borrow either the active terminal pane, or any other terminal pane in the workspace
-    /// (needed when an InfoPane is focused while constructing `ActionContext`).
     pub fn focused_or_any_terminal_pane_mut(&mut self) -> Option<&mut TerminalPaneData> {
         let id = self.active_pane_id();
         if self.panes.get(&id).is_some_and(Pane::is_terminal) {
@@ -324,7 +376,7 @@ impl Workspace {
         self.tabs.push(tab);
         self.active_tab = self.tabs.len() - 1;
         self.apply_tab_sort_preserving(tab_id);
-        self.show_tab_bar = true;
+        self.profile.show_top_bar = true;
     }
 
     pub fn set_active_title(&mut self, title: &str) {
@@ -352,25 +404,70 @@ impl Workspace {
         }
     }
 
-    /// Stock single-tab single-terminal mode (zero visual overhead until tabs/splits/info are used).
+    /// Minimal distraction-free single-pane mode (only active when all studio chrome is toggled off).
     pub fn is_stock_single_terminal(&self) -> bool {
-        !self.show_tab_bar
+        !self.tab_bar_visible()
+            && !self.profile.show_sidebar
+            && !self.profile.show_status_bar
+            && !self.profile.show_pane_headers
             && self.tabs.len() == 1
             && self.tabs[0].root.leaf_count() == 1
             && self.active_pane().is_some_and(Pane::is_terminal)
     }
 
     pub fn tab_bar_visible(&self) -> bool {
-        self.show_tab_bar || self.tabs.len() > 1
+        self.profile.show_top_bar || self.tabs.len() > 1
     }
 
-    pub fn content_bounds(&self, window_size: &SizeInfo) -> PaneRect {
-        let top = if self.tab_bar_visible() {
-            (window_size.cell_height() + 6.0).max(20.0)
+    pub fn pane_header_height(&self, cell_h: f32) -> f32 {
+        if self.profile.show_pane_headers && !self.is_stock_single_terminal() {
+            (cell_h + 8.0).max(22.0)
+        } else {
+            0.0
+        }
+    }
+
+    pub fn pane_inner_rect(&self, outer: PaneRect, cell_h: f32) -> PaneRect {
+        if self.is_stock_single_terminal() {
+            return outer;
+        }
+        let header_h = self.pane_header_height(cell_h);
+        let border = 1.0;
+        let pad_x = 4.0;
+        let pad_y = 3.0;
+        let x = outer.x + border + pad_x;
+        let y = outer.y + border + header_h + pad_y;
+        let w = (outer.width - 2.0 * (border + pad_x)).max(16.0);
+        let h = (outer.height - (2.0 * border + header_h + 2.0 * pad_y)).max(cell_h);
+        PaneRect::new(x, y, w, h)
+    }
+
+    fn sidebar_rect(&self, window_size: &SizeInfo) -> PaneRect {
+        let ch = window_size.cell_height();
+        let top = if self.tab_bar_visible() { TabBarLayout::height_for_cell(ch) } else { 0.0 };
+        let bottom =
+            if self.profile.show_status_bar { StatusBarLayout::height_for_cell(ch) } else { 0.0 };
+        let w = if self.profile.show_sidebar && window_size.width() > 420.0 {
+            self.profile.sidebar_width_px.min(window_size.width() * 0.38)
         } else {
             0.0
         };
-        PaneRect::new(0.0, top, window_size.width(), (window_size.height() - top).max(window_size.cell_height()))
+        PaneRect::new(0.0, top, w, (window_size.height() - top - bottom).max(0.0))
+    }
+
+    pub fn content_bounds(&self, window_size: &SizeInfo) -> PaneRect {
+        let ch = window_size.cell_height();
+        let top = if self.tab_bar_visible() { TabBarLayout::height_for_cell(ch) } else { 0.0 };
+        let bottom =
+            if self.profile.show_status_bar { StatusBarLayout::height_for_cell(ch) } else { 0.0 };
+        let sidebar = self.sidebar_rect(window_size);
+        let margin = if self.is_stock_single_terminal() { 0.0 } else { CANVAS_MARGIN_PX };
+
+        let x = sidebar.width + margin;
+        let y = top + margin;
+        let w = (window_size.width() - sidebar.width - 2.0 * margin).max(window_size.cell_width() * 4.0);
+        let h = (window_size.height() - top - bottom - 2.0 * margin).max(ch * 2.0);
+        PaneRect::new(x, y, w, h)
     }
 
     pub fn active_tab(&self) -> &Tab {
@@ -405,6 +502,18 @@ impl Workspace {
         self.active_tab = self.tabs.len() - 1;
         self.apply_tab_sort_preserving(tab_id);
         self.clear_active_unread();
+    }
+
+    pub fn open_or_focus_info_tab(&mut self, kind: InfoKind, ctx: &InfoContextSnapshot) {
+        if let Some(idx) = self.tabs.iter().position(|t| {
+            self.panes
+                .get(&t.focused_pane)
+                .is_some_and(|p| matches!(&p.kind, PaneKind::Info(info) if info.kind == kind))
+        }) {
+            self.select_tab(idx);
+            return;
+        }
+        self.add_tab(Pane::new_info(kind, ctx));
     }
 
     pub fn select_tab(&mut self, idx: usize) {
@@ -464,10 +573,14 @@ impl Workspace {
     }
 
     pub fn split_active_pane(&mut self, new_pane: Pane, axis: SplitAxis, after: bool) {
+        let target = self.active_tab().focused_pane;
+        self.split_pane(target, new_pane, axis, after);
+    }
+
+    pub fn split_pane(&mut self, target: PaneId, new_pane: Pane, axis: SplitAxis, after: bool) {
         let new_id = new_pane.id;
         self.panes.insert(new_id, new_pane);
         let tab = self.active_tab_mut();
-        let target = tab.focused_pane;
         if tab.root.split_pane(target, new_id, axis, after) {
             tab.focused_pane = new_id;
             tab.last_activity = Instant::now();
@@ -491,7 +604,6 @@ impl Workspace {
         }
     }
 
-    /// Close active pane; returns `true` if the whole window now has 0 tabs left and should close.
     pub fn close_active_pane(&mut self) -> bool {
         let tab_idx = self.active_tab;
         let target = self.tabs[tab_idx].focused_pane;
@@ -528,24 +640,11 @@ impl Workspace {
         false
     }
 
-    /// Detach the active pane (if split) OR the entire active tab (if >1 tab) into a `DetachPayload`
-    /// that `Processor` turns into a brand-new standalone OS window!
     pub fn detach_active(&mut self) -> Option<DetachPayload> {
         let tab = self.active_tab();
         if tab.root.leaf_count() > 1 {
             let pane_id = tab.focused_pane;
-            let next_focus = self.active_tab_mut().root.remove_pane(pane_id)?;
-            self.active_tab_mut().focused_pane = next_focus;
-            let pane = self.panes.remove(&pane_id)?;
-            let mut panes = HashMap::new();
-            let title = pane.title.clone();
-            panes.insert(pane_id, pane);
-            return Some(DetachPayload {
-                title,
-                root: PaneNode::Leaf(pane_id),
-                focused_pane: pane_id,
-                panes,
-            });
+            return self.detach_pane(pane_id);
         }
 
         if self.tabs.len() > 1 {
@@ -572,6 +671,24 @@ impl Workspace {
         None
     }
 
+    pub fn detach_pane(&mut self, pane_id: PaneId) -> Option<DetachPayload> {
+        if self.active_tab().root.leaf_count() > 1 {
+            let next_focus = self.active_tab_mut().root.remove_pane(pane_id)?;
+            self.active_tab_mut().focused_pane = next_focus;
+            let pane = self.panes.remove(&pane_id)?;
+            let mut panes = HashMap::new();
+            let title = pane.title.clone();
+            panes.insert(pane_id, pane);
+            return Some(DetachPayload {
+                title,
+                root: PaneNode::Leaf(pane_id),
+                focused_pane: pane_id,
+                panes,
+            });
+        }
+        self.detach_active()
+    }
+
     pub fn clear_active_unread(&mut self) {
         let id = self.active_pane_id();
         if let Some(p) = self.panes.get_mut(&id) {
@@ -589,8 +706,9 @@ impl Workspace {
         let ch = window_size.cell_height();
         let stock_single = self.is_stock_single_terminal();
 
-        for &(pane_id, rect) in &rects {
-            let target_size = if stock_single { *window_size } else { rect.to_size_info(cw, ch) };
+        for &(pane_id, outer_rect) in &rects {
+            let inner = self.pane_inner_rect(outer_rect, ch);
+            let target_size = if stock_single { *window_size } else { inner.to_size_info(cw, ch) };
             if let Some(pane) = self.panes.get_mut(&pane_id) {
                 if let PaneKind::Terminal(tp) = &mut pane.kind {
                     let changed = tp.last_size_info.is_none_or(|prev| {
@@ -629,19 +747,315 @@ impl Workspace {
             alt_scroll_locked: self.alt_scroll_locked,
             active_images,
             jcode_home: std::env::var_os("JCODE_HOME").map(Into::into),
+            profile: self.profile.clone(),
         }
     }
 
-    /// Build `WorkspaceRenderOverlay` (tab bar + split dividers + pane focus borders + info tables).
-    pub fn build_overlay(&mut self, window_size: &SizeInfo, config: &UiConfig) -> WorkspaceRenderOverlay {
+    fn apply_studio_action(&mut self, action: &str) -> bool {
+        match action {
+            "custom:theme" => {
+                self.profile.theme = self.profile.theme.next();
+                self.profile_dirty = true;
+                true
+            },
+            "custom:accent" => {
+                self.profile.accent = self.profile.accent.next();
+                self.profile_dirty = true;
+                true
+            },
+            "custom:font_up" => {
+                self.profile.font_size_px = (self.profile.font_size_px + 0.75).clamp(7.0, 26.0);
+                self.profile_dirty = true;
+                true
+            },
+            "custom:font_down" => {
+                self.profile.font_size_px = (self.profile.font_size_px - 0.75).clamp(7.0, 26.0);
+                self.profile_dirty = true;
+                true
+            },
+            "custom:sidebar" => {
+                self.profile.show_sidebar = !self.profile.show_sidebar;
+                true
+            },
+            "custom:topbar" => {
+                self.profile.show_top_bar = !self.profile.show_top_bar;
+                true
+            },
+            "custom:statusbar" => {
+                self.profile.show_status_bar = !self.profile.show_status_bar;
+                true
+            },
+            "custom:headers" => {
+                self.profile.show_pane_headers = !self.profile.show_pane_headers;
+                true
+            },
+            "custom:opacity" => {
+                self.profile.opacity = if self.profile.opacity > 0.97 {
+                    0.95
+                } else if self.profile.opacity > 0.92 {
+                    0.90
+                } else if self.profile.opacity > 0.87 {
+                    0.85
+                } else {
+                    1.0
+                };
+                self.profile_dirty = true;
+                true
+            },
+            "custom:wheel" => {
+                self.alt_scroll_locked = !self.alt_scroll_locked;
+                true
+            },
+            "custom:save" => {
+                let _ = self.profile.save();
+                self.save_flash_until = Some(Instant::now() + Duration::from_secs(2));
+                true
+            },
+            _ => false,
+        }
+    }
+
+    /// Build `WorkspaceRenderOverlay` (studio canvas framing, top bar, sidebar, pane headers,
+    /// split dividers, bottom customizer bar, and Info/Customize views).
+    pub fn build_overlay(&mut self, window_size: &SizeInfo, _config: &UiConfig) -> WorkspaceRenderOverlay {
         if self.is_stock_single_terminal() {
             return WorkspaceRenderOverlay::default();
         }
 
         let mut overlay = WorkspaceRenderOverlay::default();
+        let pal = self.profile.palette();
         let cw = window_size.cell_width();
         let ch = window_size.cell_height();
+        let sidebar_rect = self.sidebar_rect(window_size);
+        let bounds = self.content_bounds(window_size);
 
+        // Outer studio canvas gutters around the pane bounds (painted in window_bg).
+        let right_x = bounds.x + bounds.width;
+        let bottom_y = bounds.y + bounds.height;
+        let win_w = window_size.width();
+        let win_h = window_size.height();
+        let top_bar_h = if self.tab_bar_visible() { TabBarLayout::height_for_cell(ch) } else { 0.0 };
+        let status_h =
+            if self.profile.show_status_bar { StatusBarLayout::height_for_cell(ch) } else { 0.0 };
+
+        // Top gutter between top bar and pane bounds.
+        if bounds.y > top_bar_h {
+            overlay.rects.push(OverlayRect {
+                x: sidebar_rect.width,
+                y: top_bar_h,
+                width: (win_w - sidebar_rect.width).max(0.0),
+                height: bounds.y - top_bar_h,
+                color: pal.window_bg,
+                alpha: 1.0,
+            });
+        }
+        // Bottom gutter between pane bounds and status bar.
+        if win_h - status_h > bottom_y {
+            overlay.rects.push(OverlayRect {
+                x: sidebar_rect.width,
+                y: bottom_y,
+                width: (win_w - sidebar_rect.width).max(0.0),
+                height: (win_h - status_h - bottom_y).max(0.0),
+                color: pal.window_bg,
+                alpha: 1.0,
+            });
+        }
+        // Left gutter between sidebar and pane bounds.
+        if bounds.x > sidebar_rect.width {
+            overlay.rects.push(OverlayRect {
+                x: sidebar_rect.width,
+                y: bounds.y,
+                width: bounds.x - sidebar_rect.width,
+                height: bounds.height,
+                color: pal.window_bg,
+                alpha: 1.0,
+            });
+        }
+        // Right gutter.
+        if win_w > right_x {
+            overlay.rects.push(OverlayRect {
+                x: right_x,
+                y: bounds.y,
+                width: win_w - right_x,
+                height: bounds.height,
+                color: pal.window_bg,
+                alpha: 1.0,
+            });
+        }
+
+        // Split dividers (canvas background + crisp 1px hairline).
+        for div in &self.last_dividers {
+            overlay.rects.push(OverlayRect {
+                x: div.rect.x,
+                y: div.rect.y,
+                width: div.rect.width,
+                height: div.rect.height,
+                color: pal.window_bg,
+                alpha: 1.0,
+            });
+            if div.rect.width > div.rect.height {
+                overlay.rects.push(OverlayRect {
+                    x: div.rect.x,
+                    y: div.rect.y + (div.rect.height * 0.5).floor(),
+                    width: div.rect.width,
+                    height: 1.0,
+                    color: pal.border,
+                    alpha: 1.0,
+                });
+            } else {
+                overlay.rects.push(OverlayRect {
+                    x: div.rect.x + (div.rect.width * 0.5).floor(),
+                    y: div.rect.y,
+                    width: 1.0,
+                    height: div.rect.height,
+                    color: pal.border,
+                    alpha: 1.0,
+                });
+            }
+        }
+
+        // Pane card borders, headers, mini controls, and info views.
+        self.pane_header_hits.clear();
+        let focused = self.active_pane_id();
+        let mut snapshot = self.info_snapshot();
+        snapshot.profile = self.profile.clone();
+        let header_h = self.pane_header_height(ch);
+        let rects_copy = self.last_pane_rects.clone();
+
+        for (pane_id, outer) in rects_copy {
+            let is_focused = pane_id == focused;
+            let border_col = if is_focused { pal.border_focus } else { pal.border };
+
+            // 1px card border around the pane.
+            overlay.rects.push(OverlayRect {
+                x: outer.x,
+                y: outer.y,
+                width: outer.width,
+                height: 1.0,
+                color: border_col,
+                alpha: 1.0,
+            });
+            overlay.rects.push(OverlayRect {
+                x: outer.x,
+                y: outer.y + outer.height - 1.0,
+                width: outer.width,
+                height: 1.0,
+                color: border_col,
+                alpha: 1.0,
+            });
+            overlay.rects.push(OverlayRect {
+                x: outer.x,
+                y: outer.y,
+                width: 1.0,
+                height: outer.height,
+                color: border_col,
+                alpha: 1.0,
+            });
+            overlay.rects.push(OverlayRect {
+                x: outer.x + outer.width - 1.0,
+                y: outer.y,
+                width: 1.0,
+                height: outer.height,
+                color: border_col,
+                alpha: 1.0,
+            });
+
+            // Optional 22px studio pane header bar.
+            if header_h > 0.0 {
+                let hdr_rect = PaneRect::new(outer.x + 1.0, outer.y + 1.0, (outer.width - 2.0).max(1.0), header_h);
+                overlay.rects.push(OverlayRect {
+                    x: hdr_rect.x,
+                    y: hdr_rect.y,
+                    width: hdr_rect.width,
+                    height: hdr_rect.height - 1.0,
+                    color: pal.pane_header_bg,
+                    alpha: 1.0,
+                });
+                overlay.rects.push(OverlayRect {
+                    x: hdr_rect.x,
+                    y: hdr_rect.y + hdr_rect.height - 1.0,
+                    width: hdr_rect.width,
+                    height: 1.0,
+                    color: pal.border,
+                    alpha: 1.0,
+                });
+
+                let text_y = hdr_rect.y + ((hdr_rect.height - ch) * 0.5).max(1.0);
+                let pane_title = self.panes.get(&pane_id).map(|p| p.title.as_str()).unwrap_or("jcode");
+                let status_dot = if is_focused { "●" } else { "○" };
+                let header_label = format!(" {status_dot} {pane_title}");
+
+                // Right-aligned mini pane action buttons: [|] [-] [↗] [×]
+                let btns = [
+                    ("×", PaneHeaderAction::Close(pane_id), pal.danger),
+                    ("↗", PaneHeaderAction::Detach(pane_id), pal.text_muted),
+                    ("-", PaneHeaderAction::SplitDown(pane_id), pal.text_muted),
+                    ("|", PaneHeaderAction::SplitRight(pane_id), pal.text_muted),
+                ];
+                let mut bx = hdr_rect.x + hdr_rect.width - 6.0;
+                let btn_w = (cw * 2.4).max(18.0);
+                for (sym, action, fg) in btns {
+                    if bx - btn_w < hdr_rect.x + 60.0 {
+                        break;
+                    }
+                    bx -= btn_w + 3.0;
+                    let r = PaneRect::new(bx, hdr_rect.y + 3.0, btn_w, (hdr_rect.height - 7.0).max(12.0));
+                    overlay.rects.push(OverlayRect {
+                        x: r.x,
+                        y: r.y,
+                        width: r.width,
+                        height: r.height,
+                        color: pal.pill_bg,
+                        alpha: 1.0,
+                    });
+                    overlay.text.push(OverlayTextLine {
+                        x: r.x + ((btn_w - cw) * 0.5).max(2.0),
+                        y: text_y,
+                        text: sym.to_string(),
+                        fg,
+                        bg: pal.pill_bg,
+                    });
+                    self.pane_header_hits.push(PaneHeaderHitZone { rect: r, action });
+                }
+
+                let max_title_chars = ((bx - hdr_rect.x - 10.0) / cw.max(1.0)).floor().max(1.0) as usize;
+                let clipped: String = header_label.chars().take(max_title_chars).collect();
+                overlay.text.push(OverlayTextLine {
+                    x: hdr_rect.x + 4.0,
+                    y: text_y,
+                    text: clipped,
+                    fg: if is_focused { pal.text_primary } else { pal.text_muted },
+                    bg: pal.pane_header_bg,
+                });
+                self.pane_header_hits.push(PaneHeaderHitZone {
+                    rect: PaneRect::new(hdr_rect.x, hdr_rect.y, (bx - hdr_rect.x).max(1.0), hdr_rect.height),
+                    action: PaneHeaderAction::Focus(pane_id),
+                });
+            }
+
+            // Inner padding fill around terminal / info content so card looks clean.
+            let inner = self.pane_inner_rect(outer, ch);
+            if let Some(pane) = self.panes.get_mut(&pane_id) {
+                if let PaneKind::Info(info) = &mut pane.kind {
+                    if info.kind == InfoKind::Customize {
+                        info.refresh(&snapshot);
+                    } else {
+                        info.refresh_if_stale(&snapshot);
+                    }
+                    info.render_overlay(
+                        inner,
+                        cw,
+                        ch,
+                        is_focused,
+                        &pal,
+                        &mut overlay.rects,
+                        &mut overlay.text,
+                    );
+                }
+            }
+        }
+
+        // Top studio header & workspace tabs.
         if self.tab_bar_visible() {
             let chips: Vec<TabChip<'_>> = self
                 .tabs
@@ -656,58 +1070,62 @@ impl Workspace {
                 })
                 .collect();
             self.tab_bar.build(
-                window_size.width(),
+                win_w,
                 cw,
                 ch,
                 &chips,
                 self.tab_sort,
-                config,
+                self.profile.show_sidebar,
+                &pal,
                 &mut overlay.rects,
                 &mut overlay.text,
             );
         }
 
-        let div_color = Rgb::new(70, 82, 105);
-        for div in &self.last_dividers {
-            overlay.rects.push(OverlayRect {
-                x: div.rect.x,
-                y: div.rect.y,
-                width: div.rect.width,
-                height: div.rect.height,
-                color: div_color,
-                alpha: 1.0,
-            });
+        // Collapsible left T3-inspired sidebar.
+        if self.profile.show_sidebar && sidebar_rect.width >= 80.0 {
+            let side_tabs: Vec<SidebarTabItem<'_>> = self
+                .tabs
+                .iter()
+                .enumerate()
+                .map(|(i, t)| SidebarTabItem {
+                    index: i,
+                    title: &t.title,
+                    active: i == self.active_tab,
+                    has_unread: t.has_unread(&self.panes),
+                    pane_count: t.root.leaf_count(),
+                })
+                .collect();
+            self.sidebar.build(
+                sidebar_rect,
+                cw,
+                ch,
+                &side_tabs,
+                self.profile.theme.name(),
+                snapshot.jcode_home.as_ref(),
+                &pal,
+                &mut overlay.rects,
+                &mut overlay.text,
+            );
         }
 
-        let focused = self.active_pane_id();
-        let snapshot = self.info_snapshot();
-        let rects_copy = self.last_pane_rects.clone();
-        for (pane_id, rect) in rects_copy {
-            if let Some(pane) = self.panes.get_mut(&pane_id) {
-                if let PaneKind::Info(info) = &mut pane.kind {
-                    info.refresh_if_stale(&snapshot);
-                    info.render_overlay(
-                        rect,
-                        cw,
-                        ch,
-                        pane_id == focused,
-                        config,
-                        &mut overlay.rects,
-                        &mut overlay.text,
-                    );
-                }
-            }
-            if pane_id == focused && self.active_tab().root.leaf_count() > 1 {
-                // Subtle top focus accent strip on focused split pane.
-                overlay.rects.push(OverlayRect {
-                    x: rect.x,
-                    y: rect.y,
-                    width: rect.width,
-                    height: 2.0,
-                    color: config.colors.normal.cyan,
-                    alpha: 1.0,
-                });
-            }
+        // Bottom studio customizer & status strip.
+        if self.profile.show_status_bar {
+            let just_saved = self.save_flash_until.is_some_and(|t| t > Instant::now());
+            self.status_bar.build(
+                win_w,
+                win_h,
+                cw,
+                ch,
+                &self.profile,
+                self.alt_scroll_locked,
+                just_saved,
+                self.tabs.len(),
+                self.panes.len(),
+                &pal,
+                &mut overlay.rects,
+                &mut overlay.text,
+            );
         }
 
         overlay
@@ -719,17 +1137,18 @@ impl Workspace {
         let focused = self.active_pane_id();
         self.last_pane_rects
             .iter()
-            .filter_map(|&(id, rect)| {
+            .filter_map(|&(id, outer)| {
                 let pane = self.panes.get(&id)?;
                 if !pane.is_terminal() {
                     return None;
                 }
+                let inner = self.pane_inner_rect(outer, ch);
                 Some((
                     id,
                     PaneViewport {
-                        x: rect.x,
-                        y: rect.y,
-                        size_info: rect.to_size_info(cw, ch),
+                        x: inner.x,
+                        y: inner.y,
+                        size_info: inner.to_size_info(cw, ch),
                         focused: id == focused,
                     },
                 ))
@@ -761,6 +1180,7 @@ pub enum WorkspaceInputResult {
 }
 
 impl Workspace {
+    #[allow(clippy::too_many_arguments)]
     pub fn handle_key_input(
         &mut self,
         key: &KeyEvent,
@@ -821,8 +1241,7 @@ impl Workspace {
                 },
                 Key::Character(c) if c.eq_ignore_ascii_case("i") => {
                     let snap = self.info_snapshot();
-                    let pane = Pane::new_info(InfoKind::Sessions, &snap);
-                    self.add_tab(pane);
+                    self.open_or_focus_info_tab(InfoKind::Sessions, &snap);
                     return WorkspaceInputResult::Consumed;
                 },
                 Key::Character(c) if c.eq_ignore_ascii_case("w") => {
@@ -857,7 +1276,7 @@ impl Workspace {
                     return WorkspaceInputResult::Consumed;
                 },
                 Key::Character(c) if c.eq_ignore_ascii_case("b") => {
-                    self.show_tab_bar = !self.show_tab_bar;
+                    self.profile.show_sidebar = !self.profile.show_sidebar;
                     return WorkspaceInputResult::Consumed;
                 },
                 Key::Named(NamedKey::ArrowLeft) => {
@@ -888,9 +1307,10 @@ impl Workspace {
             }
         }
 
-        // InfoPane keyboard controls when an info pane is focused.
+        // InfoPane / Customize keyboard controls when an info pane is focused.
         let snap = self.info_snapshot();
         let active_id = self.active_pane_id();
+        let mut pending_action: Option<String> = None;
         if let Some(pane) = self.panes.get_mut(&active_id) {
             if let PaneKind::Info(info) = &mut pane.kind {
                 match &key.logical_key {
@@ -911,11 +1331,7 @@ impl Workspace {
                         return WorkspaceInputResult::Consumed;
                     },
                     Key::Named(NamedKey::Enter) => {
-                        if let Some(payload) = info.selected_payload().map(str::to_string) {
-                            clipboard_copy(&payload);
-                            info.status_hint = format!("Copied: {payload}");
-                        }
-                        return WorkspaceInputResult::Consumed;
+                        pending_action = info.selected_payload().map(str::to_string);
                     },
                     Key::Named(NamedKey::Backspace) => {
                         info.filter.pop();
@@ -944,9 +1360,51 @@ impl Workspace {
             }
         }
 
+        if let Some(payload) = pending_action {
+            self.execute_info_payload(&payload, window_size, config, window_id, proxy, clipboard_copy);
+            return WorkspaceInputResult::Consumed;
+        }
+
         WorkspaceInputResult::Ignored
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn execute_info_payload(
+        &mut self,
+        payload: &str,
+        window_size: &SizeInfo,
+        config: &Rc<UiConfig>,
+        window_id: WindowId,
+        proxy: &EventLoopProxy<Event>,
+        clipboard_copy: &mut dyn FnMut(&str),
+    ) {
+        if self.apply_studio_action(payload) {
+            return;
+        }
+        if let Some(sess_id) = payload.strip_prefix("resume:") {
+            let short = sess_id.chars().take(10).collect::<String>();
+            if let Ok(pane) = Pane::spawn_terminal_with_args(
+                config,
+                *window_size,
+                window_id,
+                proxy.clone(),
+                None,
+                Some(vec!["--resume".into(), sess_id.to_string()]),
+                Some(format!("jcode:{short}")),
+            ) {
+                self.add_tab(pane);
+            }
+            return;
+        }
+        clipboard_copy(payload);
+        if let Some(pane) = self.active_pane_mut() {
+            if let PaneKind::Info(info) = &mut pane.kind {
+                info.status_hint = format!("Copied: {payload}");
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub fn handle_mouse_input(
         &mut self,
         state: ElementState,
@@ -957,6 +1415,7 @@ impl Workspace {
         config: &Rc<UiConfig>,
         window_id: WindowId,
         proxy: &EventLoopProxy<Event>,
+        clipboard_copy: &mut dyn FnMut(&str),
     ) -> WorkspaceInputResult {
         if state == ElementState::Released && button == MouseButton::Left && self.dragging_divider.is_some() {
             self.dragging_divider = None;
@@ -966,26 +1425,40 @@ impl Workspace {
             return WorkspaceInputResult::Ignored;
         }
 
+        // 1. Top studio header / tab bar.
         if self.tab_bar_visible() {
             if let Some(hit) = self.tab_bar.hit_test(px, py) {
                 match hit {
-                    crate::workspace::tab_bar::TabBarHit::SelectTab(i) => self.select_tab(i),
-                    crate::workspace::tab_bar::TabBarHit::CloseTab(i) => {
+                    TabBarHit::ToggleSidebar => {
+                        self.profile.show_sidebar = !self.profile.show_sidebar;
+                    },
+                    TabBarHit::SelectTab(i) => self.select_tab(i),
+                    TabBarHit::CloseTab(i) => {
                         if self.close_tab(i) {
                             return WorkspaceInputResult::CloseWindow;
                         }
                     },
-                    crate::workspace::tab_bar::TabBarHit::NewTerminalTab => {
+                    TabBarHit::NewTerminalTab => {
                         if let Ok(pane) = Pane::spawn_terminal(config, *window_size, window_id, proxy.clone(), None) {
                             self.add_tab(pane);
                         }
                     },
-                    crate::workspace::tab_bar::TabBarHit::NewInfoTab => {
-                        let snap = self.info_snapshot();
-                        self.add_tab(Pane::new_info(InfoKind::Sessions, &snap));
+                    TabBarHit::SplitRight => {
+                        if let Ok(pane) = Pane::spawn_terminal(config, *window_size, window_id, proxy.clone(), None) {
+                            self.split_active_pane(pane, SplitAxis::Horizontal, true);
+                        }
                     },
-                    crate::workspace::tab_bar::TabBarHit::CycleSort => self.cycle_tab_sort(),
-                    crate::workspace::tab_bar::TabBarHit::DetachActive => {
+                    TabBarHit::SplitDown => {
+                        if let Ok(pane) = Pane::spawn_terminal(config, *window_size, window_id, proxy.clone(), None) {
+                            self.split_active_pane(pane, SplitAxis::Vertical, true);
+                        }
+                    },
+                    TabBarHit::OpenCustomize => {
+                        let snap = self.info_snapshot();
+                        self.open_or_focus_info_tab(InfoKind::Customize, &snap);
+                    },
+                    TabBarHit::CycleSort => self.cycle_tab_sort(),
+                    TabBarHit::DetachActive => {
                         if let Some(payload) = self.detach_active() {
                             return WorkspaceInputResult::Detach(payload);
                         }
@@ -995,6 +1468,103 @@ impl Workspace {
             }
         }
 
+        // 2. Left studio sidebar.
+        if self.profile.show_sidebar && self.sidebar.bounds.contains(px, py) {
+            if let Some(hit) = self.sidebar.hit_test(px, py) {
+                match hit {
+                    SidebarHit::NewSession => {
+                        if let Ok(pane) = Pane::spawn_terminal(config, *window_size, window_id, proxy.clone(), None) {
+                            self.add_tab(pane);
+                        }
+                    },
+                    SidebarHit::SelectTab(i) => self.select_tab(i),
+                    SidebarHit::ResumeSession(id) => {
+                        let short: String = id.chars().take(10).collect();
+                        if let Ok(pane) = Pane::spawn_terminal_with_args(
+                            config,
+                            *window_size,
+                            window_id,
+                            proxy.clone(),
+                            None,
+                            Some(vec!["--resume".into(), id]),
+                            Some(format!("jcode:{short}")),
+                        ) {
+                            self.add_tab(pane);
+                        }
+                    },
+                    SidebarHit::OpenView(kind) => {
+                        let snap = self.info_snapshot();
+                        self.open_or_focus_info_tab(kind, &snap);
+                    },
+                    SidebarHit::SplitRight => {
+                        if let Ok(pane) = Pane::spawn_terminal(config, *window_size, window_id, proxy.clone(), None) {
+                            self.split_active_pane(pane, SplitAxis::Horizontal, true);
+                        }
+                    },
+                    SidebarHit::SplitDown => {
+                        if let Ok(pane) = Pane::spawn_terminal(config, *window_size, window_id, proxy.clone(), None) {
+                            self.split_active_pane(pane, SplitAxis::Vertical, true);
+                        }
+                    },
+                    SidebarHit::CycleTheme => {
+                        self.apply_studio_action("custom:theme");
+                    },
+                }
+            }
+            return WorkspaceInputResult::Consumed;
+        }
+
+        // 3. Bottom status & customizer strip.
+        if self.profile.show_status_bar {
+            if let Some(hit) = self.status_bar.hit_test(px, py) {
+                let action = match hit {
+                    StatusBarHit::CycleTheme => "custom:theme",
+                    StatusBarHit::CycleAccent => "custom:accent",
+                    StatusBarHit::FontSmaller => "custom:font_down",
+                    StatusBarHit::FontLarger => "custom:font_up",
+                    StatusBarHit::ToggleSidebar => "custom:sidebar",
+                    StatusBarHit::TogglePaneHeaders => "custom:headers",
+                    StatusBarHit::ToggleAltWheel => "custom:wheel",
+                    StatusBarHit::SaveStudio => "custom:save",
+                };
+                self.apply_studio_action(action);
+                return WorkspaceInputResult::Consumed;
+            }
+        }
+
+        // 4. Pane header action pills ([|], [-], [↗], [×], focus).
+        if let Some(hit) = self.pane_header_hits.iter().find(|h| h.rect.contains(px, py)).map(|h| h.action) {
+            match hit {
+                PaneHeaderAction::Focus(id) => {
+                    self.active_tab_mut().focused_pane = id;
+                    self.clear_active_unread();
+                },
+                PaneHeaderAction::SplitRight(id) => {
+                    if let Ok(pane) = Pane::spawn_terminal(config, *window_size, window_id, proxy.clone(), None) {
+                        self.split_pane(id, pane, SplitAxis::Horizontal, true);
+                    }
+                },
+                PaneHeaderAction::SplitDown(id) => {
+                    if let Ok(pane) = Pane::spawn_terminal(config, *window_size, window_id, proxy.clone(), None) {
+                        self.split_pane(id, pane, SplitAxis::Vertical, true);
+                    }
+                },
+                PaneHeaderAction::Detach(id) => {
+                    if let Some(payload) = self.detach_pane(id) {
+                        return WorkspaceInputResult::Detach(payload);
+                    }
+                },
+                PaneHeaderAction::Close(id) => {
+                    let tab_idx = self.active_tab;
+                    if self.close_pane_in_tab(tab_idx, id) {
+                        return WorkspaceInputResult::CloseWindow;
+                    }
+                },
+            }
+            return WorkspaceInputResult::Consumed;
+        }
+
+        // 5. Split dividers.
         for div in &self.last_dividers {
             let expanded = PaneRect::new(
                 div.rect.x - 3.0,
@@ -1008,19 +1578,35 @@ impl Workspace {
             }
         }
 
-        // Click inside a pane: focus it, and if InfoPane handle sort/select clicks.
+        // 6. Click inside a pane: focus it, and if InfoPane handle sort/select/customize clicks.
         let cw = window_size.cell_width();
         let ch = window_size.cell_height();
         let hit_pane = self.last_pane_rects.iter().find(|(_, r)| r.contains(px, py)).copied();
-        if let Some((pane_id, rect)) = hit_pane {
+        if let Some((pane_id, outer_rect)) = hit_pane {
             let changed_focus = self.active_pane_id() != pane_id;
             self.active_tab_mut().focused_pane = pane_id;
             self.clear_active_unread();
+            let inner_rect = self.pane_inner_rect(outer_rect, ch);
+            let mut info_action: Option<String> = None;
+            let mut is_info = false;
             if let Some(pane) = self.panes.get_mut(&pane_id) {
                 if let PaneKind::Info(info) = &mut pane.kind {
-                    info.handle_click(px, py, rect, cw, ch);
-                    return WorkspaceInputResult::Consumed;
+                    is_info = true;
+                    info_action = info.handle_click(px, py, inner_rect, cw, ch);
                 }
+            }
+            if is_info {
+                if let Some(payload) = info_action {
+                    self.execute_info_payload(
+                        &payload,
+                        window_size,
+                        config,
+                        window_id,
+                        proxy,
+                        clipboard_copy,
+                    );
+                }
+                return WorkspaceInputResult::Consumed;
             }
             if changed_focus {
                 return WorkspaceInputResult::Consumed;
@@ -1031,9 +1617,25 @@ impl Workspace {
     }
 
     pub fn handle_cursor_moved(&mut self, px: f32, py: f32, window_size: &SizeInfo) -> bool {
-        let Some(anchor) = self.dragging_divider else { return false };
-        let bounds = self.content_bounds(window_size);
-        self.active_tab_mut().root.set_ratio_at_mouse(anchor, bounds, px, py, DIVIDER_PX)
+        if let Some(anchor) = self.dragging_divider {
+            let bounds = self.content_bounds(window_size);
+            return self.active_tab_mut().root.set_ratio_at_mouse(anchor, bounds, px, py, DIVIDER_PX);
+        }
+        if !self.is_stock_single_terminal() {
+            let ch = window_size.cell_height();
+            if self.tab_bar_visible() && py < TabBarLayout::height_for_cell(ch) {
+                return true;
+            }
+            if self.profile.show_status_bar
+                && py >= window_size.height() - StatusBarLayout::height_for_cell(ch)
+            {
+                return true;
+            }
+            if self.profile.show_sidebar && self.sidebar.bounds.contains(px, py) {
+                return true;
+            }
+        }
+        false
     }
 
     pub fn handle_mouse_wheel(&mut self, delta: MouseScrollDelta) -> bool {
@@ -1055,6 +1657,7 @@ impl Workspace {
 mod tests {
     use super::*;
     use crate::workspace::info_pane::InfoKind;
+    use crate::workspace::theme::StudioThemeId;
 
     fn test_info_pane(title: &str, kind: InfoKind) -> Pane {
         let ctx = InfoContextSnapshot {
@@ -1063,6 +1666,7 @@ mod tests {
             alt_scroll_locked: false,
             active_images: vec![],
             jcode_home: None,
+            profile: StudioProfile::default(),
         };
         let mut p = Pane::new_info(kind, &ctx);
         p.title = title.to_string();
@@ -1098,5 +1702,20 @@ mod tests {
         let detached = ws.detach_active().expect("detaches focused split pane");
         assert_eq!(detached.title, "Two");
         assert_eq!(ws.tabs[0].root.leaf_count(), 1);
+    }
+
+    #[test]
+    fn studio_chrome_defaults_on_and_cycles_themes() {
+        let p1 = test_info_pane("Main", InfoKind::Customize);
+        let mut ws = Workspace::from_initial_pane(p1);
+        assert!(ws.tab_bar_visible());
+        assert!(ws.profile.show_sidebar);
+        assert!(ws.profile.show_status_bar);
+        assert!(!ws.is_stock_single_terminal());
+
+        let initial_theme = ws.profile.theme;
+        assert!(ws.apply_studio_action("custom:theme"));
+        assert_ne!(ws.profile.theme, initial_theme);
+        assert_eq!(StudioThemeId::T3Obsidian.next(), StudioThemeId::MidnightSlate);
     }
 }

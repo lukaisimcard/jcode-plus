@@ -19,7 +19,7 @@ use serde_json as json;
 use winit::event::{Event as WinitEvent, Modifiers, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 use winit::raw_window_handle::HasDisplayHandle;
-use winit::window::WindowId;
+use winit::window::{Theme as WinitTheme, WindowId};
 
 use alacritty_terminal::event::Event as TerminalEvent;
 use alacritty_terminal::event_loop::Notifier;
@@ -191,7 +191,7 @@ impl WindowContext {
             Arc::new(FairMutex::new(Term::new(config.term_options(), &display.size_info, fallback_proxy)));
         let fallback_notifier = Notifier::disconnected()?;
 
-        Ok(WindowContext {
+        let mut ctx = WindowContext {
             message_buffer: Default::default(),
             display,
             dirty: true,
@@ -211,7 +211,10 @@ impl WindowContext {
             fallback_inline_search_state: Default::default(),
             window_config: Default::default(),
             config,
-        })
+        };
+        ctx.sync_studio_profile();
+        ctx.workspace.compute_layout_and_resize_ptys(&ctx.display.size_info);
+        Ok(ctx)
     }
 
     /// Create a new terminal window context.
@@ -244,7 +247,7 @@ impl WindowContext {
             Arc::new(FairMutex::new(Term::new(config.term_options(), &display.size_info, fallback_proxy)));
         let fallback_notifier = Notifier::disconnected()?;
 
-        Ok(WindowContext {
+        let mut ctx = WindowContext {
             preserve_title,
             display,
             workspace,
@@ -264,7 +267,10 @@ impl WindowContext {
             fallback_notifier,
             fallback_search_state: Default::default(),
             fallback_inline_search_state: Default::default(),
-        })
+        };
+        ctx.sync_studio_profile();
+        ctx.workspace.compute_layout_and_resize_ptys(&ctx.display.size_info);
+        Ok(ctx)
     }
 
     /// Update the terminal window to the latest config.
@@ -415,6 +421,22 @@ impl WindowContext {
         }
     }
 
+    fn sync_studio_profile(&mut self) {
+        if !self.workspace.profile_dirty {
+            return;
+        }
+        self.workspace.profile_dirty = false;
+        let mut next_cfg = (*self.config).clone();
+        self.workspace.profile.apply_to_ui_config(&mut next_cfg);
+        let pal = self.workspace.profile.palette();
+        self.update_config(Rc::new(next_cfg));
+        self.display.window.set_theme(Some(if pal.is_light {
+            WinitTheme::Light
+        } else {
+            WinitTheme::Dark
+        }));
+    }
+
     fn dispatch_workspace_result(
         &mut self,
         res: WorkspaceInputResult,
@@ -458,12 +480,13 @@ impl WindowContext {
     fn active_pane_viewport(&self) -> (SizeInfo, (f64, f64)) {
         let active_id = self.workspace.active_pane_id();
         if !self.workspace.is_stock_single_terminal() {
-            if let Some(&(_, rect)) =
+            if let Some(&(_, outer)) =
                 self.workspace.last_pane_rects.iter().find(|&&(id, _)| id == active_id)
             {
                 let cw = self.display.size_info.cell_width();
                 let ch = self.display.size_info.cell_height();
-                return (rect.to_size_info(cw, ch), (rect.x as f64, rect.y as f64));
+                let inner = self.workspace.pane_inner_rect(outer, ch);
+                return (inner.to_size_info(cw, ch), (inner.x as f64, inner.y as f64));
             }
         }
         (self.display.size_info, (0.0, 0.0))
@@ -526,7 +549,9 @@ impl WindowContext {
                         &self.config,
                         win_id,
                         event_proxy,
+                        &mut |text| clipboard.store(ClipboardType::Clipboard, text.to_string()),
                     );
+                    self.sync_studio_profile();
                     if !self.dispatch_workspace_result(res, event_proxy) {
                         passthrough.push(ev);
                     }
@@ -553,6 +578,7 @@ impl WindowContext {
                         event_proxy,
                         &mut |text| clipboard.store(ClipboardType::Clipboard, text.to_string()),
                     );
+                    self.sync_studio_profile();
                     if !self.dispatch_workspace_result(res, event_proxy) {
                         passthrough.push(ev);
                     }

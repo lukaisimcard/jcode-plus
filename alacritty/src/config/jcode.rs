@@ -16,8 +16,24 @@ pub const JCODE_PROGRAM: &str = "jcode";
 /// Environment variable disabling the jcode auto-launch.
 pub const SHELL_ONLY_ENV: &str = "JCODE_PLUS_SHELL_ONLY";
 
-/// Config directory and file stems checked before falling back to Alacritty's.
-pub const CONFIG_NAMES: [&str; 3] = ["jcode+", "jcode-plus", "alacritty"];
+/// Config directory and file stems checked for jcode+.
+pub const CONFIG_NAMES: [&str; 2] = ["jcode+", "jcode-plus"];
+
+/// Primary config directory for jcode+ studio & settings files.
+pub fn studio_config_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        dirs::config_dir().map(|p| p.join("jcode+"))
+    }
+    #[cfg(not(windows))]
+    {
+        env::var_os("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| home::home_dir().map(|h| h.join(".config")))
+            .map(|p| p.join("jcode+"))
+    }
+}
 
 static NEXT_WINDOW_ID: AtomicU32 = AtomicU32::new(1);
 
