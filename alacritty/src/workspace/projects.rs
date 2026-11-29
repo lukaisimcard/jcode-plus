@@ -334,7 +334,7 @@ pub fn pick_folder_async(
     let slot: PickSlot = Arc::new(Mutex::new(None));
     let out = slot.clone();
     #[cfg(windows)]
-    let owner = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() } as isize;
+    let owner = foreground_own_window();
     #[cfg(not(windows))]
     let owner = 0isize;
     let spawned = std::thread::Builder::new().name("jcode-folder-picker".into()).spawn(move || {
@@ -350,6 +350,23 @@ pub fn pick_folder_async(
         }
     }
     slot
+}
+
+/// Foreground HWND if it belongs to this process (the window the user just clicked). The
+/// dialog is owned by it, so Windows centers it on that window's monitor (multi-monitor safe)
+/// and keeps it above jcode+. Falls back to no owner rather than parenting a foreign window.
+#[cfg(windows)]
+fn foreground_own_window() -> isize {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_null() {
+            return 0;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == std::process::id() { hwnd as isize } else { 0 }
+    }
 }
 
 #[cfg(windows)]
