@@ -1340,6 +1340,10 @@ impl Workspace {
         clipboard_copy: &mut dyn FnMut(&str),
     ) -> WorkspaceInputResult {
         if key.state != ElementState::Pressed {
+            // Swallow releases of picker shortcuts so kitty release sequences do not reach jcode.
+            if self.picker_key_release(&key.logical_key) {
+                return WorkspaceInputResult::Consumed;
+            }
             return WorkspaceInputResult::Ignored;
         }
         let mods = modifiers.state();

@@ -42,6 +42,8 @@ pub struct ModelPicker {
     cursor: (f32, f32),
     /// Cached pill label keyed by (provider, model, catalog generation).
     label_cache: Option<(Option<String>, Option<String>, u64, String)>,
+    /// Letter of a picker shortcut whose key release must not reach the terminal.
+    pub shortcut_down: Option<&'static str>,
 }
 
 impl Default for ModelPicker {
@@ -61,6 +63,7 @@ impl Default for ModelPicker {
             seen_generation: 0,
             cursor: (0.0, 0.0),
             label_cache: None,
+            shortcut_down: None,
         }
     }
 }
@@ -497,6 +500,7 @@ impl Workspace {
 
     /// Open or close the picker (keyboard shortcut).
     pub fn toggle_model_picker(&mut self) {
+        self.model_picker.shortcut_down = Some("m");
         let wake = self.wake_proxy();
         let provider = self.spawn_defaults.provider.clone();
         let model = self.spawn_defaults.model.clone();
@@ -505,6 +509,7 @@ impl Workspace {
 
     /// Open or close the effort dropdown (keyboard shortcut).
     pub fn toggle_effort_picker(&mut self) {
+        self.model_picker.shortcut_down = Some("e");
         let provider = self.spawn_defaults.provider.clone();
         self.model_picker.toggle_effort(provider.as_deref());
     }
@@ -549,10 +554,38 @@ impl Workspace {
         consumed
     }
 
+    /// Ctrl+Shift+M (model) / Ctrl+Shift+E (effort).
+    pub fn is_picker_shortcut(&self, key: &Key, mods: &ModifiersState) -> bool {
+        mods.control_key()
+            && mods.shift_key()
+            && !mods.alt_key()
+            && matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("m") || c.eq_ignore_ascii_case("e"))
+    }
+
+    /// Release hook: swallow the release of a key whose press opened a picker, even when the
+    /// modifiers were let go first (kitty keyboard protocol would forward it to jcode).
+    pub fn picker_key_release(&mut self, key: &Key) -> bool {
+        let hit = matches!((self.model_picker.shortcut_down, key),
+            (Some(k), Key::Character(c)) if c.eq_ignore_ascii_case(k));
+        if hit {
+            self.model_picker.shortcut_down = None;
+        }
+        hit
+    }
+
     /// Key press hook while the picker is open. Returns true when consumed.
     pub fn model_picker_key(&mut self, key: &Key, mods: &ModifiersState) -> bool {
         if !self.model_picker.is_open() {
             return false;
+        }
+        // Picker shortcuts switch menus even while one is open.
+        if self.is_picker_shortcut(key, mods) {
+            if matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("m")) {
+                self.toggle_model_picker();
+            } else {
+                self.toggle_effort_picker();
+            }
+            return true;
         }
         if self.model_picker.effort.is_open() {
             return match self.model_picker.effort.handle_key(key, mods.control_key() || mods.alt_key()) {
@@ -672,6 +705,7 @@ mod tests {
             seen_generation: 0,
             cursor: (0.0, 0.0),
             label_cache: None,
+            shortcut_down: None,
         };
         let (mut r, mut t) = (Vec::new(), Vec::new());
         let slot = PaneRect::new(600.0, 4.0, 400.0, 24.0);
@@ -691,5 +725,35 @@ mod tests {
         assert_eq!(p.handle_effort_click(ex, ey, Some("claude")), (true, None));
         assert!(p.effort.is_open() && !p.dropdown.open);
         assert!(p.is_open());
+    }
+
+    #[test]
+    fn pill_frame_cost_is_small() {
+        let pal = StudioProfile::default().palette();
+        let catalog: SharedCatalog = Default::default();
+        *models::lock(&catalog) = cat();
+        let mut p = ModelPicker {
+            catalog,
+            dropdown: Dropdown::new("Search models..."),
+            effort: EffortPicker::default(),
+            pill: None,
+            seen_generation: 0,
+            cursor: (0.0, 0.0),
+            label_cache: None,
+            shortcut_down: None,
+        };
+        let slot = PaneRect::new(600.0, 4.0, 400.0, 24.0);
+        let (mut r, mut t) = (Vec::new(), Vec::new());
+        let start = std::time::Instant::now();
+        for _ in 0..1000 {
+            r.clear();
+            t.clear();
+            p.desired_width(Some("claude"), Some("sonnet"), 8.0);
+            p.build(slot, 8.0, Some("claude"), Some("sonnet"), 8.0, 16.0, &pal, &mut r, &mut t);
+        }
+        let per_frame = start.elapsed() / 1000;
+        eprintln!("pills: {} rects, {} text lines, {per_frame:?}/frame", r.len(), t.len());
+        assert!(r.len() <= 40 && t.len() <= 4, "rects={} text={}", r.len(), t.len());
+        assert!(per_frame < std::time::Duration::from_micros(500), "{per_frame:?}");
     }
 }
