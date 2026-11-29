@@ -15,6 +15,7 @@ use log::error;
 use polling::{Event as PollingEvent, Events, PollMode, Poller};
 
 use crate::event::{self, Event, EventListener, WindowSize};
+use crate::graphics::interceptor::{Interceptor, Segment};
 use crate::sync::FairMutex;
 use crate::term::Term;
 use crate::{thread, tty};
@@ -92,7 +93,12 @@ where
         while let Some(msg) = self.rx.recv() {
             match msg {
                 Msg::Input(input) => state.write_list.push_back(input),
-                Msg::Resize(window_size) => self.pty.on_resize(window_size),
+                Msg::Resize(window_size) => {
+                    self.pty.on_resize(window_size);
+                    self.terminal
+                        .lock()
+                        .set_cell_pixel_size(window_size.cell_width, window_size.cell_height);
+                },
                 Msg::Shutdown => return false,
             }
         }
@@ -150,8 +156,32 @@ where
                 writer.write_all(&buf[..unprocessed]).unwrap();
             }
 
-            // Parse the incoming bytes.
-            state.parser.advance(&mut **terminal, &buf[..unprocessed]);
+            // Parse the incoming bytes in exact stream order.
+            let write_list = &mut state.write_list;
+            let parser = &mut state.parser;
+            let event_proxy = &self.event_proxy;
+            state.interceptor.feed(&buf[..unprocessed], |seg| match seg {
+                Segment::Text(bytes) => {
+                    parser.advance(&mut **terminal, bytes);
+                },
+                Segment::KittyGraphics(apc) => {
+                    let outcome = terminal.handle_kitty_graphics(&apc);
+                    if let Some(reply) = outcome.reply {
+                        write_list.push_back(Cow::Owned(reply.into_bytes()));
+                    }
+                    if outcome.changed {
+                        event_proxy.send_event(Event::Wakeup);
+                    }
+                },
+                Segment::Notification { title, body, urgency } => {
+                    event_proxy.send_event(Event::Notification { title, body, urgency });
+                },
+                Segment::CellSizeQuery => {
+                    let (cw, ch) = terminal.cell_pixel_size();
+                    let reply = format!("\x1b[6;{ch};{cw}t");
+                    write_list.push_back(Cow::Owned(reply.into_bytes()));
+                },
+            });
 
             processed += unprocessed;
             unprocessed = 0;
@@ -332,6 +362,15 @@ struct Writing {
 
 pub struct Notifier(pub EventLoopSender);
 
+impl Notifier {
+    /// Create a disconnected notifier used only as a fallback when no terminal pane is open.
+    pub fn disconnected() -> io::Result<Self> {
+        let (sender, _rx) = mpsc::channel();
+        let poller = Arc::new(Poller::new()?);
+        Ok(Self(EventLoopSender { sender, poller }))
+    }
+}
+
 impl event::Notify for Notifier {
     fn notify<B>(&self, bytes: B)
     where
@@ -402,6 +441,7 @@ pub struct State {
     write_list: VecDeque<Cow<'static, [u8]>>,
     writing: Option<Writing>,
     parser: ansi::Processor,
+    interceptor: Interceptor,
 }
 
 impl State {

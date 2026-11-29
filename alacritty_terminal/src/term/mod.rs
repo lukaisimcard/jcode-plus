@@ -14,6 +14,10 @@ use log::{debug, trace};
 use unicode_width::UnicodeWidthChar;
 
 use crate::event::{Event, EventListener};
+use crate::graphics::placeholder::{PLACEHOLDER, diacritic_index};
+use crate::graphics::{
+    CommandOutcome, CursorPosition, GraphicsState, PlaceholderRun, RenderableGraphics,
+};
 use crate::grid::{Dimensions, Grid, GridIterator, Scroll};
 use crate::index::{self, Boundary, Column, Direction, Line, Point, Side};
 use crate::selection::{Selection, SelectionRange, SelectionType};
@@ -327,6 +331,9 @@ pub struct Term<T> {
 
     /// Config directly for the terminal.
     config: Config,
+
+    /// Kitty graphics protocol state.
+    graphics: GraphicsState,
 }
 
 /// Configuration options for the [`Term`].
@@ -441,7 +448,119 @@ impl<T> Term<T> {
             selection: Default::default(),
             title: Default::default(),
             mode: Default::default(),
+            graphics: GraphicsState::default(),
         }
+    }
+
+    /// Update the known cell pixel size (used by Kitty graphics sizing & `CSI 16 t`).
+    pub fn set_cell_pixel_size(&mut self, width: u16, height: u16) {
+        self.graphics.set_cell_size(width as u32, height as u32);
+    }
+
+    /// Known cell pixel size `(width, height)`.
+    pub fn cell_pixel_size(&self) -> (u16, u16) {
+        let (w, h) = self.graphics.cell_size();
+        (w as u16, h as u16)
+    }
+
+    /// Kitty graphics storage, e.g. for image diagnostics.
+    pub fn graphics(&self) -> &GraphicsState {
+        &self.graphics
+    }
+
+    /// Process a Kitty graphics APC payload (`G...`) and return any PTY reply / cursor update.
+    pub fn handle_kitty_graphics(&mut self, raw: &[u8]) -> CommandOutcome
+    where
+        T: EventListener,
+    {
+        let cursor = self.grid.cursor.point;
+        let screen = usize::from(self.mode.contains(TermMode::ALT_SCREEN));
+        let pos = CursorPosition { line: cursor.line.0, col: cursor.column.0, screen };
+        let outcome = self.graphics.command(raw, pos);
+        // Move the cursor to the cell after the bottom-right corner of the image.
+        if let Some((cols, rows)) = outcome.cursor_advance {
+            for _ in 1..rows {
+                self.linefeed();
+            }
+            let column = self.grid.cursor.point.column.0 + cols as usize;
+            if column >= self.columns() {
+                self.grid.cursor.point.column = self.last_column();
+                self.grid.cursor.input_needs_wrap = true;
+            } else {
+                self.grid.cursor.point.column = Column(column);
+                self.grid.cursor.input_needs_wrap = false;
+            }
+        }
+        if outcome.changed {
+            self.mark_fully_damaged();
+        }
+        outcome
+    }
+
+    /// Snapshot of visible Kitty graphics images and placements in viewport coordinates.
+    pub fn renderable_graphics(&self) -> RenderableGraphics {
+        let screen = usize::from(self.mode.contains(TermMode::ALT_SCREEN));
+        let display_offset = self.grid.display_offset();
+        let lines = self.screen_lines();
+        let columns = self.columns();
+        let runs = if self.graphics.has_virtual_placements() {
+            self.collect_placeholder_runs(display_offset, lines, columns)
+        } else {
+            Vec::new()
+        };
+        self.graphics.renderable(screen, display_offset, lines, columns, &runs)
+    }
+
+    fn collect_placeholder_runs(
+        &self,
+        display_offset: usize,
+        lines: usize,
+        columns: usize,
+    ) -> Vec<PlaceholderRun> {
+        let mut runs: Vec<PlaceholderRun> = Vec::new();
+        for vis_line in 0..lines {
+            let grid_line = Line(vis_line as i32 - display_offset as i32);
+            let row = &self.grid[grid_line];
+            let mut prev_row: Option<u32> = None;
+            let mut prev_col: Option<u32> = None;
+            for col in 0..columns {
+                let cell = &row[Column(col)];
+                if cell.c != PLACEHOLDER {
+                    continue;
+                }
+                let Some((image_id, placement_id, img_row, img_col)) = parse_placeholder_cell(cell)
+                else {
+                    continue;
+                };
+                let img_row = img_row.or(prev_row).unwrap_or(0);
+                let img_col = img_col.or_else(|| prev_col.map(|c| c + 1)).unwrap_or(0);
+                prev_row = Some(img_row);
+                prev_col = Some(img_col);
+
+                if let Some(last) = runs.last_mut() {
+                    if last.line == vis_line
+                        && last.col + last.len == col
+                        && last.image_id == image_id
+                        && last.placement_id == placement_id
+                        && last.image_row == img_row
+                        && last.image_col + last.len as u32 == img_col
+                    {
+                        last.len += 1;
+                        continue;
+                    }
+                }
+                runs.push(PlaceholderRun {
+                    line: vis_line,
+                    col,
+                    len: 1,
+                    image_id,
+                    placement_id,
+                    image_row: img_row,
+                    image_col: img_col,
+                });
+            }
+        }
+        runs
     }
 
     /// Collect the information about the changes in the lines, which
@@ -730,6 +849,8 @@ impl<T> Term<T> {
 
         mem::swap(&mut self.grid, &mut self.inactive_grid);
         self.mode ^= TermMode::ALT_SCREEN;
+        // The alternate screen is reset on entry and discarded on exit, so are its images.
+        self.graphics.reset_screen(1);
         self.selection = None;
         self.mark_fully_damaged();
     }
@@ -759,6 +880,10 @@ impl<T> Term<T> {
 
         // Scroll between origin and bottom
         self.grid.scroll_down(&region, lines);
+        if region.start == Line(0) {
+            let screen = usize::from(self.mode.contains(TermMode::ALT_SCREEN));
+            self.graphics.scroll_down(screen, lines, region.end.0 as usize);
+        }
         self.mark_fully_damaged();
     }
 
@@ -778,6 +903,10 @@ impl<T> Term<T> {
         self.selection = self.selection.take().and_then(|s| s.rotate(self, &region, lines as i32));
 
         self.grid.scroll_up(&region, lines);
+        if region.start == Line(0) {
+            let screen = usize::from(self.mode.contains(TermMode::ALT_SCREEN));
+            self.graphics.scroll_up(screen, lines, self.history_size());
+        }
 
         // Scroll vi mode cursor.
         let viewport_top = Line(-(self.grid.display_offset() as i32));
@@ -1788,10 +1917,14 @@ impl<T: EventListener> Handler for Term<T> {
             ansi::ClearMode::All => {
                 if self.mode.contains(TermMode::ALT_SCREEN) {
                     self.grid.reset_region(..);
+                    self.graphics.clear_visible(1);
                 } else {
                     let old_offset = self.grid.display_offset();
 
-                    self.grid.clear_viewport();
+                    // Images scroll into history together with the text.
+                    let positions = self.grid.clear_viewport();
+                    self.graphics.scroll_up(0, positions, self.history_size());
+                    self.graphics.clear_visible(0);
 
                     // Compute number of lines scrolled by clearing the viewport.
                     let lines = self.grid.display_offset().saturating_sub(old_offset);
@@ -1846,6 +1979,7 @@ impl<T: EventListener> Handler for Term<T> {
         self.title = None;
         self.selection = None;
         self.vi_mode_cursor = Default::default();
+        self.graphics.reset();
         self.keyboard_mode_stack = Default::default();
         self.inactive_keyboard_mode_stack = Default::default();
 
@@ -2502,6 +2636,30 @@ pub mod test {
 
         term
     }
+}
+
+fn color_to_u32(color: ansi::Color) -> Option<u32> {
+    match color {
+        ansi::Color::Spec(rgb) => {
+            Some(((rgb.r as u32) << 16) | ((rgb.g as u32) << 8) | (rgb.b as u32))
+        },
+        ansi::Color::Indexed(idx) => Some(idx as u32),
+        ansi::Color::Named(_) => None,
+    }
+}
+
+fn parse_placeholder_cell(cell: &Cell) -> Option<(u32, u32, Option<u32>, Option<u32>)> {
+    let base_id = color_to_u32(cell.fg)?;
+    let zw = cell.zerowidth().unwrap_or(&[]);
+    let img_row = zw.first().copied().and_then(diacritic_index);
+    let img_col = zw.get(1).copied().and_then(diacritic_index);
+    let id_byte4 = zw.get(2).copied().and_then(diacritic_index).unwrap_or(0);
+    let image_id = base_id | ((id_byte4 & 0xff) << 24);
+    if image_id == 0 {
+        return None;
+    }
+    let placement_id = cell.underline_color().and_then(color_to_u32).unwrap_or(0);
+    Some((image_id, placement_id, img_row, img_col))
 }
 
 #[cfg(test)]

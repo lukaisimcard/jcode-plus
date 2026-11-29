@@ -51,6 +51,9 @@ pub enum Event {
     /// Terminal bell ring.
     Bell,
 
+    /// Desktop notification (OSC 9 / OSC 99).
+    Notification { title: String, body: String, urgency: u8 },
+
     /// Shutdown request.
     Exit,
 
@@ -72,6 +75,9 @@ impl Debug for Event {
             Event::ResetTitle => write!(f, "ResetTitle"),
             Event::Wakeup => write!(f, "Wakeup"),
             Event::Bell => write!(f, "Bell"),
+            Event::Notification { title, body, urgency } => {
+                write!(f, "Notification({title:?}, {body:?}, urgency={urgency})")
+            },
             Event::Exit => write!(f, "Exit"),
             Event::ChildExit(status) => write!(f, "ChildExit({status:?})"),
         }
