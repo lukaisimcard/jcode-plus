@@ -1074,6 +1074,10 @@ impl Workspace {
         window_id: WindowId,
         proxy: &EventLoopProxy<Event>,
     ) -> bool {
+        // Open top-bar dropdowns (model/effort) own the keyboard; never let Enter create here.
+        if self.projects.input.is_none() || self.model_picker.is_open() {
+            return false;
+        }
         let Some(input) = self.projects.input.as_mut() else { return false };
         match &key.logical_key {
             Key::Named(NamedKey::Enter) => {
