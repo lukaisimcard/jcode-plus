@@ -115,11 +115,29 @@ impl Pane {
         extra_args: Option<Vec<String>>,
         title_override: Option<String>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
+        let spawn = SpawnOptions { extra_args: extra_args.unwrap_or_default(), ..Default::default() };
+        Self::spawn_terminal_opts(config, size_info, window_id, proxy, options, &spawn, title_override)
+    }
+
+    /// Spawn a terminal pane with full jcode+ spawn options (cwd, model, provider, extra args).
+    pub fn spawn_terminal_opts(
+        config: &Rc<UiConfig>,
+        size_info: SizeInfo,
+        window_id: WindowId,
+        proxy: EventLoopProxy<Event>,
+        options: Option<&WindowOptions>,
+        spawn: &SpawnOptions,
+        title_override: Option<String>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let mut pty_config = config.pty_config();
         if let Some(opts) = options {
             opts.terminal_options.override_pty_config(&mut pty_config);
         }
-        if let Some(args) = extra_args {
+        if let Some(cwd) = spawn.cwd.as_ref().filter(|p| p.is_dir()) {
+            pty_config.working_directory = Some(cwd.clone());
+        }
+        let args = spawn.jcode_args();
+        if !args.is_empty() {
             if let Some(shell) = pty_config.shell.take() {
                 pty_config.shell = Some(shell.with_extra_args(args));
             }
@@ -183,6 +201,36 @@ impl Pane {
             has_unread: false,
             kind: PaneKind::Info(info),
         }
+    }
+}
+
+/// Launch options for new jcode terminal panes (project folder, model, provider).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SpawnOptions {
+    /// Working directory (project folder) for the new pane.
+    pub cwd: Option<std::path::PathBuf>,
+    /// `-m/--model` passed to jcode.
+    pub model: Option<String>,
+    /// `-p/--provider` passed to jcode.
+    pub provider: Option<String>,
+    /// Additional raw jcode arguments (e.g. `--resume <id>`).
+    pub extra_args: Vec<String>,
+}
+
+impl SpawnOptions {
+    /// Build the jcode CLI argument list for these options.
+    pub fn jcode_args(&self) -> Vec<String> {
+        let mut args = Vec::new();
+        if let Some(p) = self.provider.as_ref().filter(|s| !s.is_empty()) {
+            args.push("--provider".into());
+            args.push(p.clone());
+        }
+        if let Some(m) = self.model.as_ref().filter(|s| !s.is_empty()) {
+            args.push("--model".into());
+            args.push(m.clone());
+        }
+        args.extend(self.extra_args.iter().cloned());
+        args
     }
 }
 
@@ -258,8 +306,37 @@ pub struct Workspace {
     pane_header_hits: Vec<PaneHeaderHitZone>,
     pub dragging_divider: Option<PaneId>,
     pub alt_scroll_locked: bool,
+    /// Defaults applied to every new jcode pane (selected project folder, model, provider).
+    pub spawn_defaults: SpawnOptions,
     save_flash_until: Option<Instant>,
     next_order: u64,
+}
+
+impl Workspace {
+    /// Spawn a terminal pane using the workspace's current project/model defaults.
+    pub fn spawn_default_pane(
+        &self,
+        config: &Rc<UiConfig>,
+        size_info: SizeInfo,
+        window_id: WindowId,
+        proxy: &EventLoopProxy<Event>,
+    ) -> Result<Pane, Box<dyn std::error::Error>> {
+        let title = self
+            .spawn_defaults
+            .cwd
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned());
+        Pane::spawn_terminal_opts(
+            config,
+            size_info,
+            window_id,
+            proxy.clone(),
+            None,
+            &self.spawn_defaults,
+            title,
+        )
+    }
 }
 
 impl Workspace {
@@ -282,6 +359,7 @@ impl Workspace {
             pane_header_hits: Vec::new(),
             dragging_divider: None,
             alt_scroll_locked: false,
+            spawn_defaults: SpawnOptions::default(),
             save_flash_until: None,
             next_order: 1,
         }
@@ -311,6 +389,7 @@ impl Workspace {
             pane_header_hits: Vec::new(),
             dragging_divider: None,
             alt_scroll_locked: false,
+            spawn_defaults: SpawnOptions::default(),
             save_flash_until: None,
             next_order: 1,
         }
@@ -1271,7 +1350,7 @@ impl Workspace {
         if ctrl_shift {
             match &key.logical_key {
                 Key::Character(c) if c.eq_ignore_ascii_case("t") => {
-                    if let Ok(pane) = Pane::spawn_terminal(config, *window_size, window_id, proxy.clone(), None) {
+                    if let Ok(pane) = self.spawn_default_pane(config, *window_size, window_id, proxy) {
                         self.add_tab(pane);
                     }
                     return WorkspaceInputResult::Consumed;
@@ -1288,13 +1367,13 @@ impl Workspace {
                     return WorkspaceInputResult::Consumed;
                 },
                 Key::Character(c) if c == "\\" || c == "|" => {
-                    if let Ok(pane) = Pane::spawn_terminal(config, *window_size, window_id, proxy.clone(), None) {
+                    if let Ok(pane) = self.spawn_default_pane(config, *window_size, window_id, proxy) {
                         self.split_active_pane(pane, SplitAxis::Horizontal, true);
                     }
                     return WorkspaceInputResult::Consumed;
                 },
                 Key::Character(c) if c == "-" || c == "_" => {
-                    if let Ok(pane) = Pane::spawn_terminal(config, *window_size, window_id, proxy.clone(), None) {
+                    if let Ok(pane) = self.spawn_default_pane(config, *window_size, window_id, proxy) {
                         self.split_active_pane(pane, SplitAxis::Vertical, true);
                     }
                     return WorkspaceInputResult::Consumed;
@@ -1476,17 +1555,17 @@ impl Workspace {
                         }
                     },
                     TabBarHit::NewTerminalTab => {
-                        if let Ok(pane) = Pane::spawn_terminal(config, *window_size, window_id, proxy.clone(), None) {
+                        if let Ok(pane) = self.spawn_default_pane(config, *window_size, window_id, proxy) {
                             self.add_tab(pane);
                         }
                     },
                     TabBarHit::SplitRight => {
-                        if let Ok(pane) = Pane::spawn_terminal(config, *window_size, window_id, proxy.clone(), None) {
+                        if let Ok(pane) = self.spawn_default_pane(config, *window_size, window_id, proxy) {
                             self.split_active_pane(pane, SplitAxis::Horizontal, true);
                         }
                     },
                     TabBarHit::SplitDown => {
-                        if let Ok(pane) = Pane::spawn_terminal(config, *window_size, window_id, proxy.clone(), None) {
+                        if let Ok(pane) = self.spawn_default_pane(config, *window_size, window_id, proxy) {
                             self.split_active_pane(pane, SplitAxis::Vertical, true);
                         }
                     },
@@ -1510,7 +1589,7 @@ impl Workspace {
             if let Some(hit) = self.sidebar.hit_test(px, py) {
                 match hit {
                     SidebarHit::NewSession => {
-                        if let Ok(pane) = Pane::spawn_terminal(config, *window_size, window_id, proxy.clone(), None) {
+                        if let Ok(pane) = self.spawn_default_pane(config, *window_size, window_id, proxy) {
                             self.add_tab(pane);
                         }
                     },
@@ -1534,12 +1613,12 @@ impl Workspace {
                         self.open_or_focus_info_tab(kind, &snap);
                     },
                     SidebarHit::SplitRight => {
-                        if let Ok(pane) = Pane::spawn_terminal(config, *window_size, window_id, proxy.clone(), None) {
+                        if let Ok(pane) = self.spawn_default_pane(config, *window_size, window_id, proxy) {
                             self.split_active_pane(pane, SplitAxis::Horizontal, true);
                         }
                     },
                     SidebarHit::SplitDown => {
-                        if let Ok(pane) = Pane::spawn_terminal(config, *window_size, window_id, proxy.clone(), None) {
+                        if let Ok(pane) = self.spawn_default_pane(config, *window_size, window_id, proxy) {
                             self.split_active_pane(pane, SplitAxis::Vertical, true);
                         }
                     },
@@ -1577,12 +1656,12 @@ impl Workspace {
                     self.clear_active_unread();
                 },
                 PaneHeaderAction::SplitRight(id) => {
-                    if let Ok(pane) = Pane::spawn_terminal(config, *window_size, window_id, proxy.clone(), None) {
+                    if let Ok(pane) = self.spawn_default_pane(config, *window_size, window_id, proxy) {
                         self.split_pane(id, pane, SplitAxis::Horizontal, true);
                     }
                 },
                 PaneHeaderAction::SplitDown(id) => {
-                    if let Ok(pane) = Pane::spawn_terminal(config, *window_size, window_id, proxy.clone(), None) {
+                    if let Ok(pane) = self.spawn_default_pane(config, *window_size, window_id, proxy) {
                         self.split_pane(id, pane, SplitAxis::Vertical, true);
                     }
                 },
