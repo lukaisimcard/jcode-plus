@@ -246,17 +246,16 @@ impl Renderer {
     /// `x`/`y` are the pane's top-left position in window pixels, `window_height` is the total
     /// window height. Rendering calls afterwards use the pane's [`SizeInfo`].
     pub fn begin_pane(&mut self, x: f32, y: f32, size_info: &SizeInfo, window_height: f32) {
-        let gl_y = window_height - (y + size_info.height());
-        self.origin = (x as i32, gl_y as i32);
+        let px = x.round();
+        let py = y.round();
+        let pw = size_info.width().round();
+        let ph = size_info.height().round();
+        let gl_y = (window_height - (py + ph)).round();
+        self.origin = (px as i32, gl_y as i32);
         self.scissor = true;
         unsafe {
             gl::Enable(gl::SCISSOR_TEST);
-            gl::Scissor(
-                self.origin.0,
-                self.origin.1,
-                size_info.width() as i32,
-                size_info.height() as i32,
-            );
+            gl::Scissor(self.origin.0, self.origin.1, pw as i32, ph as i32);
         }
         self.resize(size_info);
     }
@@ -315,21 +314,15 @@ impl Renderer {
         size_info: &SizeInfo,
         glyph_cache: &mut GlyphCache,
     ) {
-        let mut wide_char_spacer = false;
-        let cells = string_chars.enumerate().filter_map(|(i, character)| {
-            let flags = if wide_char_spacer {
-                wide_char_spacer = false;
-                return None;
-            } else if character.width() == Some(2) {
-                // The spacer is always following the wide char.
-                wide_char_spacer = true;
-                Flags::WIDE_CHAR
-            } else {
-                Flags::empty()
-            };
+        let mut col = point.column;
+        let cells = string_chars.map(|character| {
+            let width = character.width().unwrap_or(1);
+            let flags = if width == 2 { Flags::WIDE_CHAR } else { Flags::empty() };
+            let cell_col = col;
+            col += width.max(1);
 
-            Some(RenderableCell {
-                point: Point::new(point.line, point.column + i),
+            RenderableCell {
+                point: Point::new(point.line, cell_col),
                 character,
                 extra: None,
                 flags,
@@ -337,7 +330,7 @@ impl Renderer {
                 fg,
                 bg,
                 underline: fg,
-            })
+            }
         });
 
         self.draw_cells(size_info, glyph_cache, cells);
@@ -357,15 +350,17 @@ impl Renderer {
     ) {
         let cell_width = window_size_info.cell_width();
         let cell_height = window_size_info.cell_height();
-        let width = (window_size_info.width() - x).max(cell_width);
+        let px = x.round();
+        let py = y.round();
+        let width = (window_size_info.width() - px).max(cell_width);
         let line_size = SizeInfo::new(width, cell_height, cell_width, cell_height, 0., 0., false);
 
         let saved_origin = self.origin;
-        let gl_y = window_size_info.height() - (y + cell_height);
-        self.origin = (saved_origin.0 + x as i32, saved_origin.1 + gl_y as i32);
+        let gl_y = (window_size_info.height() - (py + cell_height)).round();
+        self.origin = (saved_origin.0 + px as i32, saved_origin.1 + gl_y as i32);
         self.resize(&line_size);
 
-        let max_chars = ((width / cell_width) as usize).max(1);
+        let max_chars = ((width / cell_width).floor() as usize).max(1);
         self.draw_string(
             Point::new(0, alacritty_terminal::index::Column(0)),
             fg,

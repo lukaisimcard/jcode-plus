@@ -178,8 +178,8 @@ pub struct PrimaryColors {
 impl Default for PrimaryColors {
     fn default() -> Self {
         PrimaryColors {
-            background: Rgb::new(0x0b, 0x0d, 0x14),
-            foreground: Rgb::new(0xe4, 0xe8, 0xf0),
+            background: Rgb::new(0x00, 0x00, 0x00),
+            foreground: Rgb::new(0xec, 0xec, 0xef),
             bright_foreground: Default::default(),
             dim_foreground: Default::default(),
         }

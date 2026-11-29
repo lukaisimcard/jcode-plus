@@ -39,8 +39,8 @@ pub mod status_bar;
 pub mod tab_bar;
 pub mod theme;
 
-const DIVIDER_PX: f32 = 5.0;
-const CANVAS_MARGIN_PX: f32 = 8.0;
+const DIVIDER_PX: f32 = 4.0;
+const CANVAS_MARGIN_PX: f32 = 4.0;
 
 /// Live terminal session backing a terminal pane.
 pub struct TerminalPaneData {
@@ -88,7 +88,7 @@ impl Pane {
                 InfoKind::Sessions => "[S] ",
                 InfoKind::Tasks => "[T] ",
                 InfoKind::Graphics => "[I] ",
-                InfoKind::Customize => "[⚙] ",
+                InfoKind::Customize => "[C] ",
                 InfoKind::Diagnostics => "[D] ",
             },
         }
@@ -420,11 +420,46 @@ impl Workspace {
     }
 
     pub fn pane_header_height(&self, cell_h: f32) -> f32 {
-        if self.profile.show_pane_headers && !self.is_stock_single_terminal() {
-            (cell_h + 8.0).max(22.0)
+        let multi = self.active_tab().root.leaf_count() > 1;
+        if (self.profile.show_pane_headers || multi) && !self.is_stock_single_terminal() {
+            (cell_h + 6.0).round().max(20.0)
         } else {
             0.0
         }
+    }
+
+    pub fn initial_pane_size(window_size: &SizeInfo, profile: &StudioProfile) -> SizeInfo {
+        let cw = window_size.cell_width();
+        let ch = window_size.cell_height();
+        let top = if profile.show_top_bar { TabBarLayout::height_for_cell(ch) } else { 0.0 };
+        let bottom =
+            if profile.show_status_bar { StatusBarLayout::height_for_cell(ch) } else { 0.0 };
+        let sidebar_w = if profile.show_sidebar && window_size.width() > 420.0 {
+            profile.sidebar_width_px.min(window_size.width() * 0.38).round()
+        } else {
+            0.0
+        };
+        let stock_single = !profile.show_top_bar
+            && !profile.show_sidebar
+            && !profile.show_status_bar
+            && !profile.show_pane_headers;
+        if stock_single {
+            return *window_size;
+        }
+        let margin = CANVAS_MARGIN_PX;
+        let outer_w = (window_size.width() - sidebar_w - 2.0 * margin).round().max(cw * 4.0);
+        let outer_h = (window_size.height() - top - bottom - 2.0 * margin).round().max(ch * 2.0);
+        let header_h = if profile.show_pane_headers { (ch + 6.0).round().max(20.0) } else { 0.0 };
+        let border = 1.0;
+        let pad_x = 6.0;
+        let pad_y = 4.0;
+        let inner = PaneRect::new(
+            0.0,
+            0.0,
+            (outer_w - 2.0 * (border + pad_x)).max(16.0),
+            (outer_h - (2.0 * border + header_h + 2.0 * pad_y)).max(ch),
+        );
+        inner.to_size_info(cw, ch)
     }
 
     pub fn pane_inner_rect(&self, outer: PaneRect, cell_h: f32) -> PaneRect {
@@ -433,12 +468,12 @@ impl Workspace {
         }
         let header_h = self.pane_header_height(cell_h);
         let border = 1.0;
-        let pad_x = 4.0;
-        let pad_y = 3.0;
-        let x = outer.x + border + pad_x;
-        let y = outer.y + border + header_h + pad_y;
-        let w = (outer.width - 2.0 * (border + pad_x)).max(16.0);
-        let h = (outer.height - (2.0 * border + header_h + 2.0 * pad_y)).max(cell_h);
+        let pad_x = 6.0;
+        let pad_y = 4.0;
+        let x = (outer.x + border + pad_x).round();
+        let y = (outer.y + border + header_h + pad_y).round();
+        let w = (outer.width - 2.0 * (border + pad_x)).round().max(16.0);
+        let h = (outer.height - (2.0 * border + header_h + 2.0 * pad_y)).round().max(cell_h);
         PaneRect::new(x, y, w, h)
     }
 
@@ -448,11 +483,11 @@ impl Workspace {
         let bottom =
             if self.profile.show_status_bar { StatusBarLayout::height_for_cell(ch) } else { 0.0 };
         let w = if self.profile.show_sidebar && window_size.width() > 420.0 {
-            self.profile.sidebar_width_px.min(window_size.width() * 0.38)
+            self.profile.sidebar_width_px.min(window_size.width() * 0.38).round()
         } else {
             0.0
         };
-        PaneRect::new(0.0, top, w, (window_size.height() - top - bottom).max(0.0))
+        PaneRect::new(0.0, top, w, (window_size.height() - top - bottom).round().max(0.0))
     }
 
     pub fn content_bounds(&self, window_size: &SizeInfo) -> PaneRect {
@@ -463,10 +498,12 @@ impl Workspace {
         let sidebar = self.sidebar_rect(window_size);
         let margin = if self.is_stock_single_terminal() { 0.0 } else { CANVAS_MARGIN_PX };
 
-        let x = sidebar.width + margin;
-        let y = top + margin;
-        let w = (window_size.width() - sidebar.width - 2.0 * margin).max(window_size.cell_width() * 4.0);
-        let h = (window_size.height() - top - bottom - 2.0 * margin).max(ch * 2.0);
+        let x = (sidebar.width + margin).round();
+        let y = (top + margin).round();
+        let w = (window_size.width() - sidebar.width - 2.0 * margin)
+            .round()
+            .max(window_size.cell_width() * 4.0);
+        let h = (window_size.height() - top - bottom - 2.0 * margin).round().max(ch * 2.0);
         PaneRect::new(x, y, w, h)
     }
 
@@ -980,26 +1017,26 @@ impl Workspace {
                     alpha: 1.0,
                 });
 
-                let text_y = hdr_rect.y + ((hdr_rect.height - ch) * 0.5).max(1.0);
+                let text_y = (hdr_rect.y + (hdr_rect.height - ch) * 0.5).round().max(hdr_rect.y + 1.0);
                 let pane_title = self.panes.get(&pane_id).map(|p| p.title.as_str()).unwrap_or("jcode");
-                let status_dot = if is_focused { "●" } else { "○" };
+                let status_dot = if is_focused { "*" } else { "-" };
                 let header_label = format!(" {status_dot} {pane_title}");
 
-                // Right-aligned mini pane action buttons: [|] [-] [↗] [×]
+                // Right-aligned mini pane action buttons: [|] [-] [^] [x]
                 let btns = [
-                    ("×", PaneHeaderAction::Close(pane_id), pal.danger),
-                    ("↗", PaneHeaderAction::Detach(pane_id), pal.text_muted),
+                    ("x", PaneHeaderAction::Close(pane_id), pal.danger),
+                    ("^", PaneHeaderAction::Detach(pane_id), pal.text_muted),
                     ("-", PaneHeaderAction::SplitDown(pane_id), pal.text_muted),
                     ("|", PaneHeaderAction::SplitRight(pane_id), pal.text_muted),
                 ];
-                let mut bx = hdr_rect.x + hdr_rect.width - 6.0;
-                let btn_w = (cw * 2.4).max(18.0);
+                let mut bx = (hdr_rect.x + hdr_rect.width - 4.0).round();
+                let btn_w = (cw * 2.2).round().max(16.0);
                 for (sym, action, fg) in btns {
                     if bx - btn_w < hdr_rect.x + 60.0 {
                         break;
                     }
                     bx -= btn_w + 3.0;
-                    let r = PaneRect::new(bx, hdr_rect.y + 3.0, btn_w, (hdr_rect.height - 7.0).max(12.0));
+                    let r = PaneRect::new(bx, hdr_rect.y + 2.0, btn_w, (hdr_rect.height - 5.0).max(12.0));
                     overlay.rects.push(OverlayRect {
                         x: r.x,
                         y: r.y,
@@ -1009,7 +1046,7 @@ impl Workspace {
                         alpha: 1.0,
                     });
                     overlay.text.push(OverlayTextLine {
-                        x: r.x + ((btn_w - cw) * 0.5).max(2.0),
+                        x: (r.x + (btn_w - cw) * 0.5).round().max(r.x + 2.0),
                         y: text_y,
                         text: sym.to_string(),
                         fg,

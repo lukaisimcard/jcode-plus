@@ -13,6 +13,7 @@ use crate::display::color::Rgb;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum StudioThemeId {
     #[default]
+    OnyxBlack,
     T3Obsidian,
     MidnightSlate,
     EmeraldStudio,
@@ -21,7 +22,8 @@ pub enum StudioThemeId {
 }
 
 impl StudioThemeId {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
+        Self::OnyxBlack,
         Self::T3Obsidian,
         Self::MidnightSlate,
         Self::EmeraldStudio,
@@ -31,16 +33,18 @@ impl StudioThemeId {
 
     pub fn next(self) -> Self {
         match self {
+            Self::OnyxBlack => Self::T3Obsidian,
             Self::T3Obsidian => Self::MidnightSlate,
             Self::MidnightSlate => Self::EmeraldStudio,
             Self::EmeraldStudio => Self::WarmEmber,
             Self::WarmEmber => Self::DaylightStudio,
-            Self::DaylightStudio => Self::T3Obsidian,
+            Self::DaylightStudio => Self::OnyxBlack,
         }
     }
 
     pub fn name(self) -> &'static str {
         match self {
+            Self::OnyxBlack => "Onyx Black",
             Self::T3Obsidian => "T3 Obsidian",
             Self::MidnightSlate => "Midnight Slate",
             Self::EmeraldStudio => "Emerald Studio",
@@ -51,6 +55,26 @@ impl StudioThemeId {
 
     pub fn palette(self) -> StudioPalette {
         match self {
+            Self::OnyxBlack => StudioPalette {
+                window_bg: Rgb::new(0x00, 0x00, 0x00),
+                sidebar_bg: Rgb::new(0x05, 0x05, 0x06),
+                topbar_bg: Rgb::new(0x05, 0x05, 0x06),
+                statusbar_bg: Rgb::new(0x05, 0x05, 0x06),
+                pane_bg: Rgb::new(0x00, 0x00, 0x00),
+                pane_header_bg: Rgb::new(0x08, 0x08, 0x0a),
+                pill_bg: Rgb::new(0x0d, 0x0d, 0x10),
+                pill_active_bg: Rgb::new(0x15, 0x15, 0x1a),
+                border: Rgb::new(0x18, 0x18, 0x1e),
+                border_focus: Rgb::new(0x2d, 0x2d, 0x36),
+                text_primary: Rgb::new(0xec, 0xec, 0xef),
+                text_muted: Rgb::new(0x6e, 0x6e, 0x78),
+                accent: Rgb::new(0x8b, 0x9c, 0xff),
+                accent_alt: Rgb::new(0x38, 0xbd, 0xf8),
+                success: Rgb::new(0x34, 0xd3, 0x99),
+                warning: Rgb::new(0xfb, 0xbf, 0x24),
+                danger: Rgb::new(0xf8, 0x71, 0x71),
+                is_light: false,
+            },
             Self::T3Obsidian => StudioPalette {
                 window_bg: Rgb::new(0x09, 0x0b, 0x10),
                 sidebar_bg: Rgb::new(0x0e, 0x11, 0x18),
@@ -240,13 +264,13 @@ pub struct StudioProfile {
 impl Default for StudioProfile {
     fn default() -> Self {
         Self {
-            theme: StudioThemeId::T3Obsidian,
+            theme: StudioThemeId::OnyxBlack,
             accent: AccentOverride::ThemeDefault,
             show_top_bar: true,
             show_sidebar: true,
             show_status_bar: true,
-            show_pane_headers: true,
-            sidebar_width_px: 232.0,
+            show_pane_headers: false,
+            sidebar_width_px: 192.0,
             font_size_px: 11.25,
             opacity: 1.0,
         }

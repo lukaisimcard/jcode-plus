@@ -76,6 +76,11 @@ impl WindowContext {
         config: Rc<UiConfig>,
         mut options: WindowOptions,
     ) -> Result<Self, Box<dyn Error>> {
+        let profile = crate::workspace::theme::StudioProfile::load_or_default();
+        let mut profiled_cfg = (*config).clone();
+        profile.apply_to_ui_config(&mut profiled_cfg);
+        let config = Rc::new(profiled_cfg);
+
         let raw_display_handle = event_loop.display_handle().unwrap().as_raw();
 
         let mut identity = config.window.identity.clone();
@@ -123,6 +128,11 @@ impl WindowContext {
         mut options: WindowOptions,
         config_overrides: ParsedOptions,
     ) -> Result<Self, Box<dyn Error>> {
+        let profile = crate::workspace::theme::StudioProfile::load_or_default();
+        let mut profiled_cfg = (*config).clone();
+        profile.apply_to_ui_config(&mut profiled_cfg);
+        let config = Rc::new(profiled_cfg);
+
         let gl_display = gl_config.display();
 
         let mut identity = config.window.identity.clone();
@@ -226,16 +236,19 @@ impl WindowContext {
     ) -> Result<Self, Box<dyn Error>> {
         let preserve_title = options.window_identity.title.is_some();
 
+        let profile = crate::workspace::theme::StudioProfile::load_or_default();
+        let initial_pane_size = Workspace::initial_pane_size(&display.size_info, &profile);
+
         info!(
             "PTY dimensions: {:?} x {:?}",
-            display.size_info.screen_lines(),
-            display.size_info.columns()
+            initial_pane_size.screen_lines(),
+            initial_pane_size.columns()
         );
 
         let win_id = display.window.id();
         let initial_pane = Pane::spawn_terminal(
             &config,
-            display.size_info,
+            initial_pane_size,
             win_id,
             proxy.clone(),
             Some(&options),
@@ -268,7 +281,13 @@ impl WindowContext {
             fallback_search_state: Default::default(),
             fallback_inline_search_state: Default::default(),
         };
-        ctx.sync_studio_profile();
+        let pal = ctx.workspace.profile.palette();
+        ctx.display.window.set_theme(Some(if pal.is_light {
+            WinitTheme::Light
+        } else {
+            WinitTheme::Dark
+        }));
+        ctx.workspace.profile_dirty = false;
         ctx.workspace.compute_layout_and_resize_ptys(&ctx.display.size_info);
         Ok(ctx)
     }

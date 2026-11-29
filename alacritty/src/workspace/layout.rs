@@ -58,7 +58,15 @@ impl PaneRect {
     }
 
     pub fn to_size_info(self, cell_width: f32, cell_height: f32) -> SizeInfo {
-        SizeInfo::new(self.width.max(cell_width * 2.0), self.height.max(cell_height), cell_width, cell_height, 0.0, 0.0, false)
+        let cw = cell_width.max(1.0);
+        let ch = cell_height.max(1.0);
+        let w = self.width.round().max(cw * 2.0);
+        let h = self.height.round().max(ch);
+        let cols = (w / cw).floor().max(2.0);
+        let rows = (h / ch).floor().max(1.0);
+        let pad_x = ((w - cols * cw) * 0.5).floor().max(0.0);
+        let pad_y = ((h - rows * ch) * 0.5).floor().max(0.0);
+        SizeInfo::new(w, h, cw, ch, pad_x, pad_y, false)
     }
 }
 

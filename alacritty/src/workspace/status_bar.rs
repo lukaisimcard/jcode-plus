@@ -1,4 +1,4 @@
-//! Bottom studio status & live customizer bar.
+//! Minimal bottom studio status & customizer bar.
 
 use crate::display::{OverlayRect, OverlayTextLine};
 use crate::workspace::layout::PaneRect;
@@ -30,7 +30,7 @@ pub struct StatusBarLayout {
 
 impl StatusBarLayout {
     pub fn height_for_cell(cell_h: f32) -> f32 {
-        (cell_h + 10.0).max(24.0)
+        (cell_h + 6.0).round().max(22.0)
     }
 
     pub fn hit_test(&self, px: f32, py: f32) -> Option<StatusBarHit> {
@@ -56,8 +56,8 @@ impl StatusBarLayout {
         self.zones.clear();
         let bar_h = Self::height_for_cell(cell_h);
         self.height_px = bar_h;
-        let top_y = (window_height - bar_h).max(0.0);
-        let text_y = top_y + ((bar_h - cell_h) * 0.5).max(2.0);
+        let top_y = (window_height - bar_h).round().max(0.0);
+        let text_y = (top_y + 1.0 + (bar_h - 1.0 - cell_h) * 0.5).round().max(top_y + 2.0);
 
         // Background + 1px top hairline border.
         rects.push(OverlayRect {
@@ -77,89 +77,75 @@ impl StatusBarLayout {
             alpha: 1.0,
         });
 
-        // Left clickable customizer pills.
-        let left_pills = [
-            (format!("Theme: {}", profile.theme.name()), StatusBarHit::CycleTheme, pal.accent),
-            (format!("Accent: {}", profile.accent.label()), StatusBarHit::CycleAccent, pal.accent_alt),
-            ("A-".to_string(), StatusBarHit::FontSmaller, pal.text_primary),
+        // Left flat customizer actions.
+        let left_items = [
+            (format!("Theme:{}", profile.theme.name()), StatusBarHit::CycleTheme, pal.text_muted),
+            (format!("Accent:{}", profile.accent.label()), StatusBarHit::CycleAccent, pal.text_muted),
+            ("A-".to_string(), StatusBarHit::FontSmaller, pal.text_muted),
             (format!("{:.1}pt", profile.font_size_px), StatusBarHit::FontLarger, pal.text_muted),
-            ("A+".to_string(), StatusBarHit::FontLarger, pal.text_primary),
+            ("A+".to_string(), StatusBarHit::FontLarger, pal.text_muted),
         ];
 
         let mut cur_x = 8.0;
-        for (label, hit, fg) in left_pills {
-            let w = (label.chars().count() as f32) * cell_w + 12.0;
-            if cur_x + w > window_width * 0.65 {
+        for (label, hit, fg) in left_items {
+            let pad = 6.0;
+            let w = ((label.len() as f32) * cell_w + pad * 2.0).round();
+            if cur_x + w > window_width * 0.62 {
                 break;
             }
-            let r = PaneRect::new(cur_x, top_y + 3.0, w, bar_h - 6.0);
-            rects.push(OverlayRect {
-                x: r.x,
-                y: r.y,
-                width: r.width,
-                height: r.height,
-                color: pal.pill_bg,
-                alpha: 1.0,
-            });
+            let r = PaneRect::new(cur_x, top_y + 2.0, w, bar_h - 3.0);
             text.push(OverlayTextLine {
-                x: r.x + 6.0,
+                x: (r.x + pad).round(),
                 y: text_y,
                 text: label,
                 fg,
-                bg: pal.pill_bg,
+                bg: pal.statusbar_bg,
             });
             self.zones.push(HitZone { rect: r, hit });
-            cur_x += w + 5.0;
+            cur_x += w + 4.0;
         }
 
-        // Right clickable toggles & save button.
-        let save_label = if just_saved { "✓ Saved".to_string() } else { "Save Layout".to_string() };
+        // Right flat toggles & save action.
+        let save_label = if just_saved { "Saved" } else { "Save" }.to_string();
         let save_fg = if just_saved { pal.success } else { pal.accent };
         let wheel_label =
-            if alt_scroll_locked { "Wheel: Scrollback" } else { "Wheel: App" }.to_string();
+            if alt_scroll_locked { "Wheel:Scroll" } else { "Wheel:App" }.to_string();
         let headers_label =
-            if profile.show_pane_headers { "Headers: On" } else { "Headers: Off" }.to_string();
+            if profile.show_pane_headers { "Hdr:On" } else { "Hdr:Off" }.to_string();
         let sidebar_label =
-            if profile.show_sidebar { "Sidebar: On" } else { "Sidebar: Off" }.to_string();
+            if profile.show_sidebar { "Rail:On" } else { "Rail:Off" }.to_string();
 
-        let right_pills = [
+        let right_items = [
             (save_label, StatusBarHit::SaveStudio, save_fg),
             (wheel_label, StatusBarHit::ToggleAltWheel, pal.text_muted),
             (headers_label, StatusBarHit::TogglePaneHeaders, pal.text_muted),
             (sidebar_label, StatusBarHit::ToggleSidebar, pal.text_muted),
         ];
 
-        let mut right_x = window_width - 8.0;
-        for (label, hit, fg) in right_pills {
-            let w = (label.chars().count() as f32) * cell_w + 12.0;
+        let mut right_x = (window_width - 8.0).round();
+        for (label, hit, fg) in right_items {
+            let pad = 6.0;
+            let w = ((label.len() as f32) * cell_w + pad * 2.0).round();
             if right_x - w < cur_x + 12.0 {
                 break;
             }
-            right_x -= w + 5.0;
-            let r = PaneRect::new(right_x, top_y + 3.0, w, bar_h - 6.0);
-            rects.push(OverlayRect {
-                x: r.x,
-                y: r.y,
-                width: r.width,
-                height: r.height,
-                color: pal.pill_bg,
-                alpha: 1.0,
-            });
+            right_x -= w + 4.0;
+            let r = PaneRect::new(right_x, top_y + 2.0, w, bar_h - 3.0);
             text.push(OverlayTextLine {
-                x: r.x + 6.0,
+                x: (r.x + pad).round(),
                 y: text_y,
                 text: label,
                 fg,
-                bg: pal.pill_bg,
+                bg: pal.statusbar_bg,
             });
             self.zones.push(HitZone { rect: r, hit });
         }
 
-        let summary = format!("{tab_count}w · {pane_count}p");
-        let sum_w = (summary.chars().count() as f32) * cell_w + 8.0;
+        let summary = format!("{tab_count}w {pane_count}p");
+        let sum_w = ((summary.len() as f32) * cell_w + 8.0).round();
         if right_x - sum_w > cur_x + 8.0 {
             text.push(OverlayTextLine {
-                x: right_x - sum_w,
+                x: (right_x - sum_w).round(),
                 y: text_y,
                 text: summary,
                 fg: pal.text_muted,

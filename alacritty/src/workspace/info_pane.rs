@@ -298,7 +298,7 @@ impl InfoPane {
             InfoKind::Customize => {
                 let p = &ctx.profile;
                 let items = [
-                    ("Theme Preset", p.theme.name().to_string(), "Cycle T3 Obsidian / Midnight / Emerald / Ember / Daylight", "custom:theme"),
+                    ("Theme Preset", p.theme.name().to_string(), "Cycle Onyx Black / T3 Obsidian / Midnight / Emerald / Ember / Daylight", "custom:theme"),
                     ("Accent Color", p.accent.label().to_string(), "Cycle accent highlight (Theme / Indigo / Cyan / Mint / Amber / Rose)", "custom:accent"),
                     ("Font Size (+)", format!("{:.2} pt", p.font_size_px), "Increase workspace & terminal font size by 0.75 pt", "custom:font_up"),
                     ("Font Size (-)", format!("{:.2} pt", p.font_size_px), "Decrease workspace & terminal font size by 0.75 pt", "custom:font_down"),
@@ -502,16 +502,16 @@ impl InfoPane {
         let sort_name = self.columns.get(self.sort_col).copied().unwrap_or("-");
         let title_line = if self.kind == InfoKind::Customize {
             format!(
-                " [Customize Studio] Click a row or press Enter · [k] Switch View{}",
-                if self.status_hint.is_empty() { String::new() } else { format!(" · {}", self.status_hint) }
+                " [Customize Studio] Enter/Click apply | [k] Switch View{}",
+                if self.status_hint.is_empty() { String::new() } else { format!(" | {}", self.status_hint) }
             )
         } else {
             format!(
-                " [{}] Sort: {} {} · [k] View · [s] Col · [r] Order · [Enter] Open/Copy{}",
+                " [{}] Sort: {} {} | [k] View | [s] Col | [r] Order | [Enter] Open{}",
                 self.kind.title(),
                 sort_name,
                 self.sort_order.arrow(),
-                if self.status_hint.is_empty() { String::new() } else { format!(" · {}", self.status_hint) }
+                if self.status_hint.is_empty() { String::new() } else { format!(" | {}", self.status_hint) }
             )
         };
         text.push(OverlayTextLine {
@@ -577,7 +577,7 @@ impl InfoPane {
                     alpha: 1.0,
                 });
             }
-            let mut line = String::from(if is_sel { "▸ " } else { "  " });
+            let mut line = String::from(if is_sel { "> " } else { "  " });
             for (i, cell) in row.cells.iter().enumerate() {
                 let w = self.col_widths.get(i).copied().unwrap_or(16);
                 line.push_str(&pad_clip(cell, w));
