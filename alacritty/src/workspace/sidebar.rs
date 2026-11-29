@@ -2,25 +2,17 @@
 //! and quick views.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
-
-use alacritty_terminal::event::Event as TerminalEvent;
 
 use crate::display::{OverlayRect, OverlayTextLine};
-use crate::event::{EventProxy, EventType};
+use crate::event::EventProxy;
 use crate::workspace::info_pane::InfoKind;
 use crate::workspace::layout::PaneRect;
 use crate::workspace::projects::{self, ProjectHit, ProjectsView, SectionMetrics};
 use crate::workspace::theme::StudioPalette;
+use crate::workspace::threads;
 
-#[derive(Clone, Debug)]
-pub struct RecentSessionItem {
-    pub id: String,
-    pub label: String,
-    pub updated_secs: u64,
-    pub working_dir: Option<PathBuf>,
-}
+/// Max RECENT thread rows.
+const RECENT_ROWS: usize = 6;
 
 #[derive(Clone, Debug)]
 pub struct SidebarTabItem<'a> {
@@ -53,15 +45,14 @@ struct HitZone {
 pub struct SidebarLayout {
     pub bounds: PaneRect,
     zones: Vec<HitZone>,
-    cached_sessions: Vec<RecentSessionItem>,
-    last_scan: Instant,
-    /// Background session scan result slot (scans never run on the UI thread).
-    scan_slot: Option<Arc<Mutex<Option<Vec<RecentSessionItem>>>>>,
     /// Window wake handle for background results (set by `sync_projects_view`).
     pub wake: Option<EventProxy>,
-    /// `(id, label)` of RECENT rows for the active project, rebuilt only on change.
+    /// `(id, label)` of RECENT rows for the active project, rebuilt only when the project or
+    /// the thread index generation changes.
     recent_rows: Vec<(String, String)>,
     recent_dirty: bool,
+    /// `threads::generation()` the rows were built from.
+    recent_gen: u64,
     /// PROJECTS section snapshot, set by `Workspace::sync_projects_view` each frame.
     pub projects: Option<ProjectsView>,
     /// Active project: RECENT only lists sessions that ran in this folder.
@@ -73,12 +64,10 @@ impl Default for SidebarLayout {
         Self {
             bounds: PaneRect::new(0.0, 0.0, 0.0, 0.0),
             zones: Vec::new(),
-            cached_sessions: Vec::new(),
-            last_scan: Instant::now() - Duration::from_secs(60),
-            scan_slot: None,
             wake: None,
             recent_rows: Vec::new(),
             recent_dirty: true,
+            recent_gen: 0,
             projects: None,
             project_filter: None,
         }
@@ -90,59 +79,37 @@ impl SidebarLayout {
         self.zones.iter().find(|z| z.rect.contains(px, py)).map(|z| z.hit.clone())
     }
 
-    pub fn refresh_sessions_if_stale(&mut self, jcode_home: Option<&PathBuf>) {
-        if let Some(slot) = &self.scan_slot {
-            if let Some(items) = slot.lock().ok().and_then(|mut s| s.take()) {
-                self.cached_sessions = items;
-                self.scan_slot = None;
-                self.recent_dirty = true;
-            }
-            return;
-        }
-        if self.last_scan.elapsed() < Duration::from_secs(6) {
-            return;
-        }
-        self.last_scan = Instant::now();
-        let slot = Arc::new(Mutex::new(None));
-        let out = slot.clone();
-        let home = jcode_home.cloned();
-        let wake = self.wake.clone();
-        let spawned = std::thread::Builder::new().name("jcode-session-scan".into()).spawn(move || {
-            let items = scan_recent_sessions(home.as_ref());
-            if let Ok(mut s) = out.lock() {
-                *s = Some(items);
-            }
-            if let Some(w) = wake {
-                w.send_event(EventType::Terminal(TerminalEvent::Wakeup));
-            }
-        });
-        if spawned.is_ok() {
-            self.scan_slot = Some(slot);
-        }
-    }
-
     /// Group RECENT sessions under the active project folder.
     pub fn set_project_filter(&mut self, dir: Option<PathBuf>) {
         self.project_filter = dir;
         self.recent_dirty = true;
     }
 
+    /// Rebuild RECENT rows from the shared thread index (no IO: `index()` clones an `Arc` and
+    /// kicks a background rescan when stale; the scan bumps `generation()` and wakes us).
     fn rebuild_recent_if_dirty(&mut self) {
-        if !std::mem::take(&mut self.recent_dirty) {
+        let index = threads::index();
+        let generation = threads::generation();
+        if !std::mem::take(&mut self.recent_dirty) && generation == self.recent_gen {
             return;
         }
+        self.recent_gen = generation;
         let filter = self.project_filter.as_ref().map(|f| projects::path_key(f));
         self.recent_rows.clear();
         self.recent_rows.extend(
-            self.cached_sessions
+            index
                 .iter()
-                .filter(|s| match (&filter, &s.working_dir) {
+                .filter(|t| match (&filter, &t.working_dir) {
                     (Some(f), Some(w)) => projects::path_key(w) == *f,
                     (Some(_), None) => false,
                     (None, _) => true,
                 })
-                .take(6)
-                .map(|s| (s.id.clone(), format!("  {}", s.label))),
+                .take(RECENT_ROWS)
+                .map(|t| {
+                    let label = if t.summary.is_empty() { &t.raw_title } else { &t.summary };
+                    let label = if label.is_empty() { &t.id } else { label };
+                    (t.id.clone(), format!("  {label}"))
+                }),
         );
     }
 
@@ -154,14 +121,13 @@ impl SidebarLayout {
         cell_h: f32,
         tabs: &[SidebarTabItem<'_>],
         theme_name: &str,
-        jcode_home: Option<&PathBuf>,
+        _jcode_home: Option<&PathBuf>,
         pal: &StudioPalette,
         rects: &mut Vec<OverlayRect>,
         text: &mut Vec<OverlayTextLine>,
     ) {
         self.bounds = area;
         self.zones.clear();
-        self.refresh_sessions_if_stale(jcode_home);
 
         if area.width < 80.0 || area.height < 80.0 {
             return;
@@ -389,23 +355,4 @@ impl SidebarLayout {
         });
         self.zones.push(HitZone { rect: footer_r, hit: SidebarHit::CycleTheme });
     }
-}
-
-fn scan_recent_sessions(jcode_home: Option<&PathBuf>) -> Vec<RecentSessionItem> {
-    // Head/tail reads only (session files can be tens of MB). Read enough files to still fill
-    // RECENT after grouping by the active project.
-    let mut files = projects::session_files(jcode_home.map(PathBuf::as_path));
-    files.truncate(60);
-    files
-        .into_iter()
-        .filter_map(|(updated_secs, path)| {
-            let meta = projects::read_session_meta(&path)?;
-            let id = meta.id.unwrap_or_else(|| {
-                path.file_stem().and_then(|s| s.to_str()).unwrap_or("session").to_string()
-            });
-            let label = meta.title.unwrap_or_else(|| id.clone()).replace('\n', " ");
-            let working_dir = meta.working_dir.map(PathBuf::from);
-            Some(RecentSessionItem { id, label, updated_secs, working_dir })
-        })
-        .collect()
 }

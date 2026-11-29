@@ -603,6 +603,10 @@ pub struct ProjectsState {
     pending: Option<PendingPick>,
     pub input: Option<NewProjectInput>,
     status: Option<(String, Instant)>,
+    /// `threads::generation()` the project summaries were read at.
+    threads_gen: u64,
+    /// `threads::set_wake` was called with this window's proxy.
+    threads_wake_set: bool,
 }
 
 impl ProjectsState {
@@ -687,6 +691,8 @@ pub struct ProjectRowView {
     pub name: String,
     pub parent: String,
     pub active: bool,
+    /// One-line project description (from `threads::project_summary`), muted under the name.
+    pub summary: String,
 }
 
 /// Snapshot of project state handed to the sidebar each frame.
@@ -740,7 +746,9 @@ pub fn build_section(
         if cur_y + row_h >= m.limit_y {
             break;
         }
-        let r = PaneRect::new(m.pad_x, cur_y, m.inner_w, row_h);
+        let two_line = !row.summary.is_empty() && cur_y + row_h + ch < m.limit_y;
+        let h = if two_line { (row_h + ch - 2.0).round() } else { row_h };
+        let r = PaneRect::new(m.pad_x, cur_y, m.inner_w, h);
         let hovered = is_hover(view.hover, r);
         let bg = if row.active {
             pal.pill_active_bg
@@ -771,8 +779,12 @@ pub fn build_section(
                 bg,
             );
         }
+        if two_line {
+            let sy = (ty + ch - 1.0).round();
+            push_text(text, r.x + 8.0, sy, ellipsize(&row.summary, max_chars), pal.text_muted, bg);
+        }
         zones.push((r, SidebarHit::Project(ProjectHit::Select(i))));
-        cur_y += row_h + 2.0;
+        cur_y += h + 2.0;
     }
     if view.rows.is_empty() && cur_y + row_h < m.limit_y {
         push_text(text, m.pad_x + 8.0, text_y(cur_y, row_h), ellipsize("No projects yet", max_chars), pal.text_muted, pal.sidebar_bg);
@@ -955,6 +967,17 @@ impl Workspace {
         if !self.projects.loaded {
             self.projects.ensure_loaded(Self::jcode_home_path(), wake.clone());
         }
+        if !self.projects.threads_wake_set {
+            if let Some(w) = &wake {
+                crate::workspace::threads::set_wake(w.clone());
+                self.projects.threads_wake_set = true;
+            }
+        }
+        let generation = crate::workspace::threads::generation();
+        if generation != self.projects.threads_gen {
+            self.projects.threads_gen = generation;
+            self.projects.view_dirty = true;
+        }
         self.sidebar.wake = wake;
         if self.projects.status.as_ref().is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(6)) {
             self.projects.status = None;
@@ -980,6 +1003,7 @@ impl Workspace {
                     name: p.name.clone(),
                     parent: display_parent(&p.path),
                     active: active.is_some_and(|a| same_path(a, &p.path)),
+                    summary: crate::workspace::threads::project_summary(&p.path).unwrap_or_default(),
                 }
             }));
         }
@@ -1082,6 +1106,12 @@ impl Workspace {
         }
     }
 
+    /// Whether any top-bar popup (model or effort dropdown) is open. Only one may be open, and
+    /// while one is, other keyboard consumers (the new-project name field) must yield.
+    pub fn any_popup_open(&self) -> bool {
+        self.model_picker.is_open()
+    }
+
     /// Keyboard for the inline new-project name field. Returns true when consumed.
     pub fn projects_handle_key(
         &mut self,
@@ -1092,7 +1122,7 @@ impl Workspace {
         proxy: &EventLoopProxy<Event>,
     ) -> bool {
         // Open top-bar dropdowns (model/effort) own the keyboard; never let Enter create here.
-        if self.projects.input.is_none() || self.model_picker.is_open() {
+        if self.projects.input.is_none() || self.any_popup_open() {
             return false;
         }
         let Some(input) = self.projects.input.as_mut() else { return false };
@@ -1208,7 +1238,7 @@ mod tests {
     fn section_build_is_cheap_and_hit_testable() {
         let pal = crate::workspace::theme::StudioProfile::default().palette();
         let rows = (0..10)
-            .map(|i| ProjectRowView { name: format!("proj{i}"), parent: "~\\code".into(), active: i == 1 })
+            .map(|i| ProjectRowView { name: format!("proj{i}"), parent: "~\\code".into(), active: i == 1, summary: if i % 2 == 0 { "A tiny demo app".into() } else { String::new() } })
             .collect();
         let mut view = ProjectsView { rows, ..Default::default() };
         let m = SectionMetrics { pad_x: 10.0, inner_w: 180.0, row_h: 22.0, cell_w: 8.0, cell_h: 16.0, limit_y: 2000.0 };
@@ -1222,7 +1252,8 @@ mod tests {
         }
         let per_frame = t.elapsed() / 1000;
         eprintln!("projects section: {} rects, {} text, {per_frame:?}/frame", rects.len(), text.len());
-        assert!(rects.len() <= 24 && text.len() <= 16);
+        // +3 muted project-summary lines (rows 0, 2, 4).
+        assert!(rects.len() <= 24 && text.len() <= 19);
         assert!(per_frame < Duration::from_millis(1));
         // 6 visible rows + Open/New buttons.
         assert_eq!(zones.len(), MAX_VISIBLE + 2);
