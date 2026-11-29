@@ -24,3 +24,28 @@ all the colors of a standard terminal. The third enumerates the 24-bit colors.
 ./colors.sh
 ./24-bit-colors.sh
 ```
+
+## Inline images on Windows (jcode+)
+
+The ConPTY shipped with Windows strips APC sequences, so Kitty graphics (inline
+images, Mermaid diagrams from jcode) never reach the terminal. The newer ConPTY
+from the Windows Terminal project (`conpty.dll` + `OpenConsole.exe`) forwards
+them. jcode+ loads `conpty.dll` automatically when it sits next to
+`jcode-plus.exe` (or on `PATH`).
+
+```powershell
+# Download Microsoft.Windows.Console.ConPTY from NuGet and copy it next to every build.
+powershell -ExecutionPolicy Bypass -File scripts\fetch-conpty.ps1
+# Or pick destinations explicitly.
+powershell -ExecutionPolicy Bypass -File scripts\fetch-conpty.ps1 -Dest C:\path\to\jcode-plus
+```
+
+Check the result inside jcode+:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\kitty-image-test.ps1 [-Path image.png]
+powershell -ExecutionPolicy Bypass -File scripts\kitty-placeholder-test.ps1
+```
+
+The log line `Using conpty.dll for pseudoconsole` confirms the bundled ConPTY is
+active.

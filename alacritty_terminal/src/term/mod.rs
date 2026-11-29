@@ -523,19 +523,29 @@ impl<T> Term<T> {
             let row = &self.grid[grid_line];
             let mut prev_row: Option<u32> = None;
             let mut prev_col: Option<u32> = None;
+            let mut prev_id_byte4: Option<u32> = None;
             for col in 0..columns {
                 let cell = &row[Column(col)];
                 if cell.c != PLACEHOLDER {
+                    prev_row = None;
+                    prev_col = None;
+                    prev_id_byte4 = None;
                     continue;
                 }
-                let Some((image_id, placement_id, img_row, img_col)) = parse_placeholder_cell(cell)
+                let Some((base_id, placement_id, img_row, img_col, id_byte4)) =
+                    parse_placeholder_cell(cell)
                 else {
                     continue;
                 };
+                // Cells without diacritics inherit row, column and the high id byte from the
+                // previous placeholder cell (kitty Unicode placeholder spec).
+                let id_byte4 = id_byte4.or(prev_id_byte4).unwrap_or(0);
+                let image_id = base_id | ((id_byte4 & 0xff) << 24);
                 let img_row = img_row.or(prev_row).unwrap_or(0);
                 let img_col = img_col.or_else(|| prev_col.map(|c| c + 1)).unwrap_or(0);
                 prev_row = Some(img_row);
                 prev_col = Some(img_col);
+                prev_id_byte4 = Some(id_byte4);
 
                 if let Some(last) = runs.last_mut() {
                     if last.line == vis_line
@@ -1185,6 +1195,14 @@ impl<T> Dimensions for Term<T> {
     }
 }
 
+/// Terminator for OSC replies.
+///
+/// ConPTY's input parser does not understand ST (`ESC \`) terminated OSC replies and leaks the
+/// trailing `\` into the child's input, so replies always use BEL on Windows.
+fn reply_terminator(requested: &str) -> String {
+    if cfg!(windows) { "\x07".to_owned() } else { requested.to_owned() }
+}
+
 impl<T: EventListener> Handler for Term<T> {
     /// A character to be displayed.
     #[inline(never)]
@@ -1804,7 +1822,7 @@ impl<T: EventListener> Handler for Term<T> {
     fn dynamic_color_sequence(&mut self, prefix: String, index: usize, terminator: &str) {
         trace!("Requested write of escape sequence for color code {prefix}: color[{index}]");
 
-        let terminator = terminator.to_owned();
+        let terminator = reply_terminator(terminator);
         self.event_proxy.send_event(Event::ColorRequest(
             index,
             Arc::new(move |color| {
@@ -1864,7 +1882,7 @@ impl<T: EventListener> Handler for Term<T> {
             _ => return,
         };
 
-        let terminator = terminator.to_owned();
+        let terminator = reply_terminator(terminator);
 
         self.event_proxy.send_event(Event::ClipboardLoad(
             clipboard_type,
@@ -2648,18 +2666,17 @@ fn color_to_u32(color: ansi::Color) -> Option<u32> {
     }
 }
 
-fn parse_placeholder_cell(cell: &Cell) -> Option<(u32, u32, Option<u32>, Option<u32>)> {
+fn parse_placeholder_cell(cell: &Cell) -> Option<(u32, u32, Option<u32>, Option<u32>, Option<u32>)> {
     let base_id = color_to_u32(cell.fg)?;
     let zw = cell.zerowidth().unwrap_or(&[]);
     let img_row = zw.first().copied().and_then(diacritic_index);
     let img_col = zw.get(1).copied().and_then(diacritic_index);
-    let id_byte4 = zw.get(2).copied().and_then(diacritic_index).unwrap_or(0);
-    let image_id = base_id | ((id_byte4 & 0xff) << 24);
-    if image_id == 0 {
+    let id_byte4 = zw.get(2).copied().and_then(diacritic_index);
+    if base_id == 0 && id_byte4.unwrap_or(0) == 0 {
         return None;
     }
     let placement_id = cell.underline_color().and_then(color_to_u32).unwrap_or(0);
-    Some((image_id, placement_id, img_row, img_col))
+    Some((base_id, placement_id, img_row, img_col, id_byte4))
 }
 
 #[cfg(test)]

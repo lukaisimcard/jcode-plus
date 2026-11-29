@@ -57,6 +57,10 @@ impl ConptyApi {
             },
             None => {
                 // Cannot load conpty.dll - use the standard Windows API.
+                warn!(
+                    "conpty.dll not found, inline images are unavailable (run \
+                     scripts/fetch-conpty.ps1)"
+                );
                 info!("Using Windows API for pseudoconsole");
                 Self {
                     create: CreatePseudoConsole,

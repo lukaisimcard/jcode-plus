@@ -123,7 +123,9 @@ impl UiConfig {
             vi_mode_cursor_style: self.cursor.vi_mode_style(),
             default_cursor_style: self.cursor.style(),
             osc52: self.terminal.osc52.0,
-            kitty_keyboard: true,
+            // ConPTY cannot translate kitty keyboard (CSI u) input into console key events, so
+            // the encoded keys would reach Windows children as literal text.
+            kitty_keyboard: !cfg!(windows),
         }
     }
 

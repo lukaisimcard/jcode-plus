@@ -288,6 +288,11 @@ impl RenderableCell {
         let zerowidth = cell.zerowidth();
         let hyperlink = cell.hyperlink();
 
+        // Kitty Unicode placeholders only reserve space for an image: never draw a glyph
+        // (or their row/column diacritics), the image pass paints these cells.
+        let (character, zerowidth) =
+            if cell.c == '\u{10EEEE}' { (' ', None) } else { (character, zerowidth) };
+
         let extra = (zerowidth.is_some() || hyperlink.is_some()).then(|| {
             Box::new(RenderableCellExtra {
                 zerowidth: zerowidth.map(|zerowidth| zerowidth.to_vec()),

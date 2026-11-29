@@ -233,6 +233,12 @@ impl Renderer {
             .as_mut()
             .is_some_and(|renderer| renderer.draw(size_info, placements, below_text));
 
+        // The image pass rebinds `TEXTURE_2D`, so the text renderer must rebind its atlas.
+        match &mut self.text_renderer {
+            TextRendererProvider::Gles2(renderer) => renderer.invalidate_texture_cache(),
+            TextRendererProvider::Glsl3(renderer) => renderer.invalidate_texture_cache(),
+        }
+
         unsafe {
             gl::BlendFunc(gl::SRC1_COLOR, gl::ONE_MINUS_SRC1_COLOR);
         }

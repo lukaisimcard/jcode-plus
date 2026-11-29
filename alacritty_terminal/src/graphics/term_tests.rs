@@ -160,6 +160,30 @@ fn unicode_placeholders_render_virtual_placement() {
 }
 
 #[test]
+fn placeholder_high_id_byte_is_inherited() {
+    let mut h = Harness::new(20, 5);
+    // id 0x4A000001: low 24 bits in the truecolor fg, high byte as the third diacritic.
+    let id: u32 = 0x4A00_0001;
+    h.feed(&rgba_apc(&format!("a=T,U=1,i={id},c=3,r=1,q=2"), 30, 20));
+
+    // Like ratatui-image: only the first cell carries diacritics, the rest are bare.
+    let mut text = String::from("\x1b[38;2;0;0;1m");
+    text.push(PLACEHOLDER);
+    text.push(diacritic_for(0).unwrap());
+    text.push(diacritic_for(0).unwrap());
+    text.push(diacritic_for(0x4A).unwrap());
+    text.push(PLACEHOLDER);
+    text.push(PLACEHOLDER);
+    text.push_str("\x1b[39m");
+    h.feed(text.as_bytes());
+
+    let graphics = h.term.renderable_graphics();
+    assert_eq!(graphics.placements.len(), 1);
+    let p = graphics.placements[0];
+    assert_eq!((p.image_id, p.line, p.col, p.cols, p.rows), (id, 0, 0, 3, 1));
+}
+
+#[test]
 fn notifications_become_events() {
     let mut h = Harness::new(20, 5);
     h.feed(b"x\x1b]9;Agent finished\x07y\x1b]99;i=1:d=0;Approval\x1b\\\x1b]99;i=1:p=body;run tests?\x1b\\");

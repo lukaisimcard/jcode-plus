@@ -158,6 +158,13 @@ impl Gles2Renderer {
     }
 }
 
+impl Gles2Renderer {
+    /// Forget the cached bound texture after another pass rebinds `TEXTURE_2D`.
+    pub fn invalidate_texture_cache(&mut self) {
+        self.active_tex = 0;
+    }
+}
+
 impl Drop for Gles2Renderer {
     fn drop(&mut self) {
         unsafe {
