@@ -44,6 +44,7 @@ pub mod sidebar;
 pub mod status_bar;
 pub mod tab_bar;
 pub mod theme;
+pub mod threads;
 
 const DIVIDER_PX: f32 = 4.0;
 const CANVAS_MARGIN_PX: f32 = 4.0;
@@ -963,6 +964,7 @@ impl Workspace {
     /// Build `WorkspaceRenderOverlay` (studio canvas framing, top bar, sidebar, pane headers,
     /// split dividers, bottom customizer bar, and Info/Customize views).
     pub fn build_overlay(&mut self, window_size: &SizeInfo, _config: &UiConfig) -> WorkspaceRenderOverlay {
+        self.sync_thread_titles();
         if self.is_stock_single_terminal() {
             return WorkspaceRenderOverlay::default();
         }
@@ -1548,18 +1550,7 @@ impl Workspace {
             return;
         }
         if let Some(sess_id) = payload.strip_prefix("resume:") {
-            let short = sess_id.chars().take(10).collect::<String>();
-            if let Ok(pane) = Pane::spawn_terminal_with_args(
-                config,
-                *window_size,
-                window_id,
-                proxy.clone(),
-                None,
-                Some(vec!["--resume".into(), sess_id.to_string()]),
-                Some(format!("jcode:{short}")),
-            ) {
-                self.add_tab(pane);
-            }
+            self.open_thread(sess_id, config, *window_size, window_id, proxy);
             return;
         }
         clipboard_copy(payload);
@@ -1648,18 +1639,7 @@ impl Workspace {
                     },
                     SidebarHit::SelectTab(i) => self.select_tab(i),
                     SidebarHit::ResumeSession(id) => {
-                        let short: String = id.chars().take(10).collect();
-                        if let Ok(pane) = Pane::spawn_terminal_with_args(
-                            config,
-                            *window_size,
-                            window_id,
-                            proxy.clone(),
-                            None,
-                            Some(vec!["--resume".into(), id]),
-                            Some(format!("jcode:{short}")),
-                        ) {
-                            self.add_tab(pane);
-                        }
+                        self.open_thread(&id, config, *window_size, window_id, proxy);
                     },
                     SidebarHit::OpenView(kind) => {
                         let snap = self.info_snapshot();

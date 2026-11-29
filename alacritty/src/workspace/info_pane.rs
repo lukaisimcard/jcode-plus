@@ -151,8 +151,8 @@ impl InfoPane {
     fn configure_columns(&mut self) {
         match self.kind {
             InfoKind::Sessions => {
-                self.columns = vec!["Name", "Title", "Model", "Msgs", "Updated"];
-                self.col_widths = vec![12, 34, 20, 6, 14];
+                self.columns = vec!["Thread", "Project", "Model", "Msgs", "Updated"];
+                self.col_widths = vec![36, 14, 18, 6, 10];
                 self.sort_col = 4;
                 self.sort_order = SortOrder::Desc;
             },
@@ -343,52 +343,35 @@ impl InfoPane {
         self.apply_sort();
     }
 
-    fn load_sessions(&mut self, ctx: &InfoContextSnapshot) {
-        let Some(dir) = sessions_dir(ctx) else { return };
-        let Ok(entries) = fs::read_dir(dir) else { return };
-
-        let mut files: Vec<(SystemTime, PathBuf)> = entries
-            .filter_map(|e| e.ok())
-            .map(|e| e.path())
-            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("json"))
-            .filter_map(|p| {
-                let mtime = p.metadata().ok()?.modified().ok()?;
-                Some((mtime, p))
-            })
-            .collect();
-        files.sort_by(|a, b| b.0.cmp(&a.0));
-        files.truncate(40);
-
-        for (mtime, path) in files {
-            let Ok(raw) = fs::read_to_string(&path) else { continue };
-            let Ok(json) = serde_json::from_str::<Value>(&raw) else { continue };
-            let name = json.get("short_name").and_then(|v| v.as_str()).unwrap_or("-").to_string();
-            let title = json
-                .get("title")
-                .and_then(|v| v.as_str())
-                .unwrap_or("(untitled)")
-                .replace('\n', " ");
-            let model = json.get("model").and_then(|v| v.as_str()).unwrap_or("-").to_string();
-            let msgs = json.get("messages").and_then(|v| v.as_array()).map_or(0, |a| a.len()) as i64;
-            let secs = mtime.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
-            let age = format_age(mtime);
-            let session_id = json
-                .get("id")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
-
+    fn load_sessions(&mut self, _ctx: &InfoContextSnapshot) {
+        // Cached head/tail thread index (no file IO on the UI thread).
+        let threads = crate::workspace::threads::index();
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        for t in threads.iter().take(200) {
+            let project = t
+                .working_dir
+                .as_deref()
+                .map(crate::workspace::projects::folder_name)
+                .unwrap_or_else(|| "-".into());
+            let model = t.model.clone().unwrap_or_else(|| "-".into());
+            let msgs = t.msg_estimate as i64;
+            let age = format_age_secs(now.saturating_sub(t.updated));
             self.rows.push(InfoRow {
-                cells: vec![name.clone(), title.clone(), model.clone(), msgs.to_string(), age],
+                cells: vec![t.summary.clone(), project.clone(), model.clone(), format!("~{msgs}"), age],
                 sort_keys: vec![
-                    SortKey::Text(name),
-                    SortKey::Text(title),
+                    SortKey::Text(t.summary.clone()),
+                    SortKey::Text(project),
                     SortKey::Text(model),
                     SortKey::Number(msgs),
-                    SortKey::Number(secs),
+                    SortKey::Number(t.updated as i64),
                 ],
-                payload: (!session_id.is_empty()).then(|| format!("resume:{session_id}")),
+                payload: Some(format!("resume:{}", t.id)),
             });
+        }
+        if self.rows.is_empty() {
+            self.status_hint = "Scanning threads".into();
+        } else if self.status_hint == "Scanning threads" {
+            self.status_hint.clear();
         }
     }
 
@@ -613,8 +596,7 @@ fn sessions_dir(ctx: &InfoContextSnapshot) -> Option<PathBuf> {
     home::home_dir().map(|h| h.join(".jcode").join("sessions"))
 }
 
-fn format_age(mtime: SystemTime) -> String {
-    let secs = mtime.elapsed().unwrap_or_default().as_secs();
+fn format_age_secs(secs: u64) -> String {
     if secs < 60 {
         format!("{secs}s ago")
     } else if secs < 3600 {
