@@ -196,6 +196,9 @@ impl<'a> TextRenderer<'a> for Gles2Renderer {
             gl::ActiveTexture(gl::TEXTURE0);
         }
 
+        // Other passes (image upload/draw, overlays) may rebind `TEXTURE_2D` between text passes.
+        self.active_tex = 0;
+
         let res = func(RenderApi {
             active_tex: &mut self.active_tex,
             batch: &mut self.batch,

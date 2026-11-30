@@ -164,6 +164,10 @@ impl<'a> TextRenderer<'a> for Glsl3Renderer {
             gl::ActiveTexture(gl::TEXTURE0);
         }
 
+        // Other passes (image upload/draw, overlays) may rebind `TEXTURE_2D` between text
+        // passes, so never trust the cached binding across passes. Costs one bind per pass.
+        self.active_tex = 0;
+
         let res = func(RenderApi {
             active_tex: &mut self.active_tex,
             batch: &mut self.batch,
