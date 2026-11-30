@@ -1140,6 +1140,7 @@ impl Workspace {
                 self.open_theme_studio();
                 true
             },
+            other if other.starts_with("voice:") => self.voice_action(other),
             other => self.session_action(other),
         }
     }

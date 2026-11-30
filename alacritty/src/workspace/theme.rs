@@ -627,6 +627,8 @@ pub struct StudioProfile {
     /// Notify (OS toast / in-window toast, urgency hint, unread dot) when a jcode turn of
     /// 10s or more finishes while its pane is not being watched.
     pub agent_notify: bool,
+    /// Voice prompting (Settings > Voice rows).
+    pub voice: crate::workspace::dictation::VoiceSettings,
     // --- Custom themes (workspace::theme_custom) ---
     /// Active user theme by name (`None` = the built-in `theme`). `theme` keeps the user
     /// theme's built-in root, so older builds still load a sensible preset.
@@ -660,6 +662,7 @@ impl Default for StudioProfile {
             keybinds: Default::default(),
             restore_workspace: true,
             agent_notify: true,
+            voice: Default::default(),
             theme_name: None,
             custom: Default::default(),
         }

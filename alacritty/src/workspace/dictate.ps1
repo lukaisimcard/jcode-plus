@@ -3,13 +3,21 @@
 #   READY <engine>      microphone open, listening
 #   PART <text>         live hypothesis for the current phrase
 #   FINAL <text>        a finished phrase
-#   NOTE <message>      informational (engine fallback)
+#   LEVEL <0-100>       microphone input peak (about 8 per second)
+#   NOTE <message>      informational (engine fallback, recognizer status)
 #   ERR <message>       fatal problem (process exits)
 #   DONE                stopped cleanly after a "stop" line on stdin
+#   DEV <id>\t<name>    (list mode only) one capture device; <id> "*" marks the default
 # Engines: Windows dictation (WinRT, needs Settings > Privacy > Speech > Online speech
 # recognition) first, then the offline System.Speech recognizer.
-# JCODE_PLUS_DICTATE_ENGINE=sapi forces the offline engine.
-# JCODE_PLUS_DICTATE_WAV=<file> feeds a wave file to the offline engine (tests).
+# Settings (environment, all optional):
+#   JCODE_PLUS_DICTATE_ENGINE=auto|windows|sapi   engine choice (default auto)
+#   JCODE_PLUS_DICTATE_LANG=en-GB                 recognizer language (default: system)
+#   JCODE_PLUS_DICTATE_PAUSE_MS=900               silence that ends a phrase
+#   JCODE_PLUS_DICTATE_MIC=<endpoint id>          microphone; made the Windows default input
+#                                                 while dictating, restored afterwards
+#   JCODE_PLUS_DICTATE_LIST=1                     print DEV lines and exit
+#   JCODE_PLUS_DICTATE_WAV=<file>                 feed a wave file to the offline engine (tests)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 function Say([string]$tag, [string]$text) {
@@ -18,38 +26,180 @@ function Say([string]$tag, [string]$text) {
     [Console]::Out.Flush()
 }
 
-$stdin = [Console]::In
-$stopRead = $stdin.ReadLineAsync()
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+namespace JcodePlus {
+    [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IMMDeviceEnumerator {
+        int EnumAudioEndpoints(int dataFlow, int stateMask, out IntPtr devices);
+        int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice endpoint);
+        int GetDevice([MarshalAs(UnmanagedType.LPWStr)] string id, out IMMDevice device);
+    }
+    [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IMMDevice {
+        int Activate(ref Guid iid, int clsCtx, IntPtr activationParams, [MarshalAs(UnmanagedType.IUnknown)] out object iface);
+        int OpenPropertyStore(int access, out IntPtr props);
+        int GetId([MarshalAs(UnmanagedType.LPWStr)] out string id);
+        int GetState(out int state);
+    }
+    [ComImport, Guid("C02216F6-8C67-4B5B-9D00-D008E73E0064"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioMeterInformation { int GetPeakValue(out float peak); }
+    [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumeratorCom {}
+    // Undocumented but stable since Vista (used by the Sound control panel itself).
+    [ComImport, Guid("f8679f50-850a-41cf-9c72-430f290290c8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IPolicyConfig {
+        int GetMixFormat(IntPtr a, IntPtr b);
+        int GetDeviceFormat(IntPtr a, int b, IntPtr c);
+        int ResetDeviceFormat(IntPtr a);
+        int SetDeviceFormat(IntPtr a, IntPtr b, IntPtr c);
+        int GetProcessingPeriod(IntPtr a, int b, IntPtr c, IntPtr d);
+        int SetProcessingPeriod(IntPtr a, IntPtr b);
+        int GetShareMode(IntPtr a, IntPtr b);
+        int SetShareMode(IntPtr a, IntPtr b);
+        int GetPropertyValue(IntPtr a, IntPtr b, IntPtr c);
+        int SetPropertyValue(IntPtr a, IntPtr b, IntPtr c);
+        int SetDefaultEndpoint([MarshalAs(UnmanagedType.LPWStr)] string id, int role);
+        int SetEndpointVisibility(IntPtr a, int b);
+    }
+    [ComImport, Guid("870af99c-171d-4f9e-af0d-e63df40c2bc9")] class PolicyConfigClient {}
+
+    /// Watches stdin for "stop" on a background thread. Console.In.ReadLineAsync is
+    /// synchronous on .NET Framework, which would block until the user stops dictating.
+    public static class StopWatch {
+        static volatile bool stop;
+        public static bool Requested { get { return stop; } }
+        public static void Start() {
+            var t = new System.Threading.Thread(() => {
+                try {
+                    while (true) {
+                        string line = Console.In.ReadLine();
+                        if (line == null || line.Trim() == "stop") { stop = true; return; }
+                    }
+                } catch { stop = true; }
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+    }
+
+    public class Meter {
+        IAudioMeterInformation m;
+        internal Meter(IAudioMeterInformation m) { this.m = m; }
+        public int Percent() { float p; return m.GetPeakValue(out p) == 0 ? (int)Math.Round(Math.Min(1f, Math.Max(0f, p)) * 100f) : -1; }
+    }
+
+    public static class Mic {
+        static IMMDeviceEnumerator En() { return (IMMDeviceEnumerator)new MMDeviceEnumeratorCom(); }
+        /// Default capture endpoint id ("{0.0.1.00000000}.{guid}") or null.
+        public static string DefaultId() {
+            IMMDevice d;
+            if (En().GetDefaultAudioEndpoint(1, 0, out d) != 0 || d == null) return null;
+            string id; d.GetId(out id); return id;
+        }
+        /// Make `id` the default capture device for every role.
+        public static void SetDefault(string id) {
+            var p = (IPolicyConfig)new PolicyConfigClient();
+            for (int role = 0; role < 3; role++) Marshal.ThrowExceptionForHR(p.SetDefaultEndpoint(id, role));
+        }
+        public static Meter Open(string id) {
+            IMMDevice d;
+            if (En().GetDevice(id, out d) != 0 || d == null) return null;
+            Guid iid = typeof(IAudioMeterInformation).GUID;
+            object o;
+            if (d.Activate(ref iid, 23, IntPtr.Zero, out o) != 0 || o == null) return null;
+            return new Meter((IAudioMeterInformation)o);
+        }
+    }
+}
+'@
+
+$stateDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$restoreFile = Join-Path $stateDir 'mic-restore.txt'
+
+# A previous run that was killed before restoring the default microphone.
+if (Test-Path $restoreFile) {
+    try { [JcodePlus.Mic]::SetDefault((Get-Content $restoreFile -Raw).Trim()) } catch {}
+    Remove-Item $restoreFile -ErrorAction SilentlyContinue
+}
+
+function Await-Op($op, [Type]$t) {
+    $m = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+        $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+    } | Select-Object -First 1
+    $task = $m.MakeGenericMethod($t).Invoke($null, @($op))
+    $task.Wait(-1) | Out-Null
+    $task.Result
+}
+
+function List-Devices {
+    Add-Type -AssemblyName System.Runtime.WindowsRuntime
+    $null = [Windows.Devices.Enumeration.DeviceInformation, Windows.Devices.Enumeration, ContentType = WindowsRuntime]
+    $null = [Windows.Media.Devices.MediaDevice, Windows.Media.Devices, ContentType = WindowsRuntime]
+    $sel = [Windows.Media.Devices.MediaDevice]::GetAudioCaptureSelector()
+    $all = Await-Op ([Windows.Devices.Enumeration.DeviceInformation]::FindAllAsync($sel)) ([Windows.Devices.Enumeration.DeviceInformationCollection])
+    $def = [JcodePlus.Mic]::DefaultId()
+    foreach ($d in $all) {
+        if (-not $d.IsEnabled) { continue }
+        # WinRT id: \\?\SWD#MMDEVAPI#{0.0.1.00000000}.{guid}#{interface}; keep the MMDevice part.
+        if ($d.Id -match '(\{0\.0\.1\.[0-9a-fA-F]+\}\.\{[0-9a-fA-F-]+\})') {
+            $id = $Matches[1]
+            $mark = if ($id -eq $def) { '*' } else { '' }
+            [Console]::Out.WriteLine("DEV $mark$id`t$($d.Name)")
+        }
+    }
+    [Console]::Out.Flush()
+}
+
 function StopRequested {
     # Wave-file input (tests) runs to the end of the file.
     if ($env:JCODE_PLUS_DICTATE_WAV) { return $false }
-    if ($script:stopRead.IsCompleted) {
-        $line = $script:stopRead.Result
-        if ($null -eq $line -or $line.Trim() -eq 'stop') { return $true }
-        $script:stopRead = $script:stdin.ReadLineAsync()
+    return [JcodePlus.StopWatch]::Requested
+}
+
+$pauseMs = 900
+if ($env:JCODE_PLUS_DICTATE_PAUSE_MS -match '^\d+$') { $pauseMs = [Math]::Min(5000, [Math]::Max(300, [int]$env:JCODE_PLUS_DICTATE_PAUSE_MS)) }
+$lang = "$env:JCODE_PLUS_DICTATE_LANG".Trim()
+
+# Input level meter on the active microphone (shown in the pill, explains silent mics).
+$meter = $null
+$lastLevelAt = [DateTime]::MinValue
+$levelPeak = 0
+function Pump-Level {
+    if ($null -eq $script:meter) { return }
+    $p = $script:meter.Percent()
+    if ($p -gt $script:levelPeak) { $script:levelPeak = $p }
+    if (([DateTime]::UtcNow - $script:lastLevelAt).TotalMilliseconds -ge 120) {
+        Say 'LEVEL' ([string]$script:levelPeak)
+        $script:levelPeak = 0
+        $script:lastLevelAt = [DateTime]::UtcNow
     }
-    return $false
 }
 
 function Run-WinRT {
     Add-Type -AssemblyName System.Runtime.WindowsRuntime
     $null = [Windows.Media.SpeechRecognition.SpeechRecognizer, Windows.Media.SpeechRecognition, ContentType = WindowsRuntime]
+    $null = [Windows.Globalization.Language, Windows.Globalization, ContentType = WindowsRuntime]
     $asTaskT = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
         $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
     } | Select-Object -First 1
-    function AwaitOp($op, [Type]$t) {
-        $task = $asTaskT.MakeGenericMethod($t).Invoke($null, @($op))
-        $task.Wait(-1) | Out-Null
-        $task.Result
-    }
 
-    $rec = New-Object Windows.Media.SpeechRecognition.SpeechRecognizer
-    $rec.Timeouts.EndSilenceTimeout = [TimeSpan]::FromMilliseconds(900)
+    $rec = $null
+    if ($lang) {
+        $supported = @([Windows.Media.SpeechRecognition.SpeechRecognizer]::SupportedTopicLanguages | ForEach-Object { $_.LanguageTag })
+        $match = $supported | Where-Object { $_ -ieq $lang } | Select-Object -First 1
+        if ($match) {
+            $rec = New-Object Windows.Media.SpeechRecognition.SpeechRecognizer((New-Object Windows.Globalization.Language($match)))
+        } else {
+            Say 'NOTE' "Language $lang is not installed for Windows dictation, using the system language"
+        }
+    }
+    if ($null -eq $rec) { $rec = New-Object Windows.Media.SpeechRecognition.SpeechRecognizer }
+    $rec.Timeouts.EndSilenceTimeout = [TimeSpan]::FromMilliseconds($pauseMs)
     $rec.Timeouts.InitialSilenceTimeout = [TimeSpan]::FromSeconds(30)
-    $compiled = AwaitOp ($rec.CompileConstraintsAsync()) ([Windows.Media.SpeechRecognition.SpeechRecognitionCompilationResult])
+    $compiled = Await-Op ($rec.CompileConstraintsAsync()) ([Windows.Media.SpeechRecognition.SpeechRecognitionCompilationResult])
     if ($compiled.Status -ne 'Success') { throw "compile: $($compiled.Status)" }
-    $resultType = [Windows.Media.SpeechRecognition.SpeechRecognitionResult]
-    $asResult = $asTaskT.MakeGenericMethod($resultType)
+    $asResult = $asTaskT.MakeGenericMethod([Windows.Media.SpeechRecognition.SpeechRecognitionResult])
 
     # PowerShell 5 cannot subscribe to WinRT events, so recognize one phrase at a time.
     # Throws (privacy policy not accepted, no mic) before READY, so the caller falls back.
@@ -58,16 +208,26 @@ function Run-WinRT {
     Say 'READY' 'windows'
     $stopAt = $null
     while ($true) {
-        Start-Sleep -Milliseconds 80
+        Start-Sleep -Milliseconds 60
+        Pump-Level
         if ($null -eq $stopAt -and (StopRequested)) { $stopAt = [DateTime]::UtcNow }
         if ($task.IsCompleted) {
             if ($task.IsFaulted) { throw $task.Exception.InnerException }
             $r = $task.Result
             if ($r.Text) { Say 'FINAL' $r.Text }
+            switch ("$($r.Status)") {
+                'Success' {}
+                'TimeoutExceeded' {}
+                'UserCanceled' {}
+                'AudioQualityFailure' { Say 'NOTE' 'Audio too quiet or noisy. Check the microphone in Settings > Voice' }
+                'MicrophoneUnavailable' { throw 'the microphone is unavailable (in use, unplugged or blocked in Privacy > Microphone)' }
+                'NetworkFailure' { Say 'NOTE' 'Windows dictation needs a network connection' }
+                default { Say 'NOTE' "Windows dictation: $($r.Status)" }
+            }
             if ($null -ne $stopAt) { Say 'DONE' ''; return }
             $op = $rec.RecognizeAsync()
             $task = $asResult.Invoke($null, @($op))
-        } elseif ($null -ne $stopAt -and ([DateTime]::UtcNow - $stopAt).TotalMilliseconds -gt 2500) {
+        } elseif ($null -ne $stopAt -and ([DateTime]::UtcNow - $stopAt).TotalMilliseconds -gt (2000 + $pauseMs)) {
             # Let the phrase being spoken finish, then give up on it.
             try { $op.Cancel() } catch {}
             Say 'DONE' ''
@@ -78,19 +238,27 @@ function Run-WinRT {
 
 function Run-Sapi {
     Add-Type -AssemblyName System.Speech
-    $eng = New-Object System.Speech.Recognition.SpeechRecognitionEngine
+    $eng = $null
+    if ($lang) {
+        $info = [System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers() |
+            Where-Object { $_.Culture.Name -ieq $lang } | Select-Object -First 1
+        if ($info) { $eng = New-Object System.Speech.Recognition.SpeechRecognitionEngine($info) }
+        else { Say 'NOTE' "Offline language $lang is not installed, using the default" }
+    }
+    if ($null -eq $eng) { $eng = New-Object System.Speech.Recognition.SpeechRecognitionEngine }
     $eng.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar))
     $wav = $env:JCODE_PLUS_DICTATE_WAV
     if ($wav) { $eng.SetInputToWaveFile($wav) } else { $eng.SetInputToDefaultAudioDevice() }
-    $eng.EndSilenceTimeout = [TimeSpan]::FromMilliseconds(700)
+    $eng.EndSilenceTimeout = [TimeSpan]::FromMilliseconds($pauseMs)
     $null = Register-ObjectEvent -InputObject $eng -EventName SpeechHypothesized -SourceIdentifier jp.hyp
     $null = Register-ObjectEvent -InputObject $eng -EventName SpeechRecognized -SourceIdentifier jp.res
+    $null = Register-ObjectEvent -InputObject $eng -EventName SpeechRecognitionRejected -SourceIdentifier jp.rej
     $null = Register-ObjectEvent -InputObject $eng -EventName RecognizeCompleted -SourceIdentifier jp.done
     $eng.RecognizeAsync([System.Speech.Recognition.RecognizeMode]::Multiple)
     Say 'READY' 'offline'
     $stopping = $false
     while ($true) {
-        $ev = Wait-Event -Timeout 0.1
+        $ev = Wait-Event -Timeout 0.06
         if ($ev) {
             $id = $ev.SourceIdentifier
             $a = $ev.SourceEventArgs
@@ -98,9 +266,12 @@ function Run-Sapi {
             switch ($id) {
                 'jp.hyp' { Say 'PART' $a.Result.Text }
                 'jp.res' { if ($a.Result.Text) { Say 'FINAL' $a.Result.Text } }
+                # Low confidence: keep it as the live hypothesis so it is not silently lost.
+                'jp.rej' { if ($a.Result -and $a.Result.Text) { Say 'PART' $a.Result.Text } }
                 'jp.done' { Say 'DONE' ''; return }
             }
         }
+        if (-not $wav) { Pump-Level }
         if (-not $stopping -and (StopRequested)) {
             $stopping = $true
             $eng.RecognizeAsyncStop()
@@ -108,12 +279,39 @@ function Run-Sapi {
     }
 }
 
+if ($env:JCODE_PLUS_DICTATE_LIST) {
+    try { List-Devices; exit 0 } catch { Say 'ERR' $_.Exception.Message; exit 1 }
+}
+
+[JcodePlus.StopWatch]::Start()
+$previousMic = $null
 try {
-    $useSapi = $env:JCODE_PLUS_DICTATE_ENGINE -eq 'sapi' -or $env:JCODE_PLUS_DICTATE_WAV
+    $wantMic = "$env:JCODE_PLUS_DICTATE_MIC".Trim()
+    if ($wantMic -and -not $env:JCODE_PLUS_DICTATE_WAV) {
+        $cur = [JcodePlus.Mic]::DefaultId()
+        if ($cur -ne $wantMic) {
+            try {
+                [JcodePlus.Mic]::SetDefault($wantMic)
+                $previousMic = $cur
+                if ($cur) { Set-Content -Path $restoreFile -Value $cur -Encoding ASCII }
+            } catch {
+                Say 'NOTE' "Could not switch microphone, using the Windows default: $($_.Exception.Message)"
+            }
+        }
+    }
+    if (-not $env:JCODE_PLUS_DICTATE_WAV) {
+        $active = [JcodePlus.Mic]::DefaultId()
+        if ($active) { try { $meter = [JcodePlus.Mic]::Open($active) } catch {} }
+        if ($null -eq $active) { throw 'no microphone found (Windows has no default recording device)' }
+    }
+
+    $engine = "$env:JCODE_PLUS_DICTATE_ENGINE".Trim().ToLowerInvariant()
+    $useSapi = $engine -eq 'sapi' -or $engine -eq 'offline' -or $env:JCODE_PLUS_DICTATE_WAV
     if (-not $useSapi) {
         try { Run-WinRT; exit 0 }
         catch {
             $msg = $_.Exception.Message
+            if ($engine -eq 'windows') { throw "Windows dictation unavailable: $msg" }
             if ($msg -match 'privacy') {
                 Say 'NOTE' 'Offline engine. For better accuracy turn on Settings > Privacy > Speech > Online speech recognition'
             } else {
@@ -125,4 +323,9 @@ try {
 } catch {
     Say 'ERR' $_.Exception.Message
     exit 1
+} finally {
+    if ($previousMic) {
+        try { [JcodePlus.Mic]::SetDefault($previousMic) } catch {}
+        Remove-Item $restoreFile -ErrorAction SilentlyContinue
+    }
 }

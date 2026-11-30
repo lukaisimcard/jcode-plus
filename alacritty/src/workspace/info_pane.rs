@@ -373,6 +373,27 @@ impl InfoPane {
                         payload: Some(action.to_string()),
                     });
                 }
+                // Voice prompting (Ctrl+Alt+D). Listing microphones also warms the cache.
+                #[cfg(not(test))]
+                let _ = crate::workspace::dictation::microphones();
+                let v = &p.voice;
+                let voice = [
+                    ("Voice Microphone", v.mic_label().to_string(), "Click to cycle input devices. Used only while dictating, then the Windows default is restored", "voice:mic"),
+                    ("Voice Refresh Microphones", "".to_string(), "Re-scan input devices after plugging one in", "voice:mic_refresh"),
+                    ("Voice Engine", v.engine.label().to_string(), "Windows online dictation is most accurate; Offline works without a network", "voice:engine"),
+                    ("Voice Language", v.language_label().to_string(), "Recognizer language (falls back to the system language if not installed)", "voice:language"),
+                    ("Voice Pause", format!("{:.1} s", v.pause_ms as f32 / 1000.0), "Silence that ends a phrase. Raise it if words get cut off", "voice:pause"),
+                    ("Voice Auto-send", on_off(v.auto_send).to_string(), "Press Enter for you when you stop dictating", "voice:auto_send"),
+                    ("Windows Sound Input", "ms-settings:sound".to_string(), "Open Windows sound settings to test levels or set the default mic", "voice:win_sound"),
+                    ("Windows Speech Privacy", "ms-settings:privacy-speech".to_string(), "Turn on Online speech recognition for the Windows engine", "voice:win_speech"),
+                ];
+                for (setting, value, desc, action) in voice {
+                    self.rows.push(InfoRow {
+                        cells: vec![setting.to_string(), value, desc.to_string()],
+                        sort_keys: vec![],
+                        payload: Some(action.to_string()),
+                    });
+                }
             },
             InfoKind::Diagnostics => {
                 let items = [
