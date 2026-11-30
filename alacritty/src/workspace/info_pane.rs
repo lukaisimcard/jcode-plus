@@ -380,9 +380,9 @@ impl InfoPane {
                 let voice = [
                     ("Voice Microphone", v.mic_label().to_string(), "Click to cycle input devices. Used only while dictating, then the Windows default is restored", "voice:mic"),
                     ("Voice Rescan Mics", "Rescan".to_string(), "Re-scan input devices after plugging one in", "voice:mic_refresh"),
-                    ("Voice Engine", v.engine.label().to_string(), "Auto: Windows online dictation (most accurate), offline if unavailable", "voice:engine"),
-                    ("Voice Language", v.language_label().to_string(), "Recognizer language (falls back to the system language if not installed)", "voice:language"),
-                    ("Voice Pause", format!("{:.1} s", v.pause_ms as f32 / 1000.0), "Silence that ends a phrase. Raise it if words get cut off", "voice:pause"),
+                    ("Voice Engine", v.engine.label().to_string(), "Whisper: local and most accurate, transcribes when you stop (190 MB download on first use)", "voice:engine"),
+                    ("Voice Language", v.language_label().to_string(), "Windows engines only (Whisper is English)", "voice:language"),
+                    ("Voice Pause", format!("{:.1} s", v.pause_ms as f32 / 1000.0), "Windows engines: silence that ends a phrase", "voice:pause"),
                     ("Voice Auto-send", on_off(v.auto_send).to_string(), "Press Enter for you when you stop dictating", "voice:auto_send"),
                     ("Windows Sound", "Open".to_string(), "Windows sound settings: test mic levels or set the default input", "voice:win_sound"),
                     ("Windows Speech", "Open".to_string(), "Turn on Online speech recognition for the Windows engine", "voice:win_speech"),

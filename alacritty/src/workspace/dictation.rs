@@ -29,6 +29,9 @@ use crate::workspace::{PaneKind, Workspace};
 const SCRIPT: &str = include_str!("dictate.ps1");
 /// After "stop", give the engine this long (plus the pause length) to flush the last phrase.
 const STOP_GRACE: Duration = Duration::from_secs(4);
+/// Whisper transcribes after stop (and may still be downloading on first use); it reports
+/// progress, so the session only times out after this long without any helper output.
+const WHISPER_IDLE_GRACE: Duration = Duration::from_secs(30);
 const NOTICE_FOR: Duration = Duration::from_secs(8);
 /// Peak input level (percent) below which the microphone is treated as silent.
 const SILENT_PEAK: u8 = 6;
@@ -37,9 +40,11 @@ const SILENT_PEAK: u8 = 6;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VoiceEngine {
-    /// Windows online dictation, offline fallback.
+    /// Local Whisper (whisper.cpp small.en), downloaded on first use. Most accurate.
+    /// Older profiles saved `auto`, which now means Whisper too.
     #[default]
-    Auto,
+    #[serde(alias = "auto")]
+    Whisper,
     /// Windows online dictation only (fails instead of falling back).
     Windows,
     /// Offline System.Speech recognizer.
@@ -49,23 +54,23 @@ pub enum VoiceEngine {
 impl VoiceEngine {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Auto => "Auto",
-            Self::Windows => "Windows only",
-            Self::Offline => "Offline",
+            Self::Whisper => "Whisper (local)",
+            Self::Windows => "Windows online",
+            Self::Offline => "Windows offline",
         }
     }
 
     pub fn next(self) -> Self {
         match self {
-            Self::Auto => Self::Windows,
+            Self::Whisper => Self::Windows,
             Self::Windows => Self::Offline,
-            Self::Offline => Self::Auto,
+            Self::Offline => Self::Whisper,
         }
     }
 
     fn env(self) -> &'static str {
         match self {
-            Self::Auto => "auto",
+            Self::Whisper => "whisper",
             Self::Windows => "windows",
             Self::Offline => "sapi",
         }
@@ -92,7 +97,7 @@ pub struct VoiceSettings {
 impl Default for VoiceSettings {
     fn default() -> Self {
         Self {
-            engine: VoiceEngine::Auto,
+            engine: VoiceEngine::Whisper,
             mic_id: String::new(),
             mic_name: String::new(),
             language: String::new(),
@@ -303,6 +308,8 @@ struct Shared {
     note: Option<String>,
     error: Option<String>,
     exited: bool,
+    /// When the helper last printed anything.
+    last_line: Option<Instant>,
 }
 
 struct Session {
@@ -389,6 +396,7 @@ fn spawn_helper(wake: EventProxy, voice: &VoiceSettings) -> Result<(Child, Arc<M
             let Some(parsed) = parse_line(&line) else { continue };
             {
                 let mut s = lock(&sh);
+                s.last_line = Some(Instant::now());
                 match parsed {
                     Line::Ready(engine) => s.engine = Some(engine),
                     Line::Part(p) => s.partial = p,
@@ -518,9 +526,9 @@ impl Workspace {
     /// Paste finished phrases into the target pane and retire ended sessions.
     pub fn dictation_poll(&mut self) {
         let Some(session) = self.dictation.session.as_mut() else { return };
-        let (mut finals, exited, error, peak, engine) = {
+        let (mut finals, exited, error, peak, engine, last_line) = {
             let mut s = lock(&session.shared);
-            (std::mem::take(&mut s.finals), s.exited, s.error.take(), s.peak, s.engine.clone())
+            (std::mem::take(&mut s.finals), s.exited, s.error.take(), s.peak, s.engine.clone(), s.last_line)
         };
         let target = self.panes.get(&session.target).map(|p| &p.kind);
         let Some(PaneKind::Terminal(tp)) = target else {
@@ -528,8 +536,11 @@ impl Workspace {
             self.dictation.notice = Some(("Dictation stopped: the pane was closed".into(), Instant::now()));
             return;
         };
-        let grace = STOP_GRACE + session.pause;
-        let timed_out = session.stop_at.is_some_and(|t| t.elapsed() > grace);
+        let timed_out = match (session.stop_at, engine.as_deref()) {
+            (Some(_), Some("whisper")) => last_line.is_none_or(|t| t.elapsed() > WHISPER_IDLE_GRACE),
+            (Some(t), _) => t.elapsed() > STOP_GRACE + session.pause,
+            (None, _) => false,
+        };
         let ending = exited || timed_out || error.is_some();
         if ending && finals.is_empty() && !session.pasted_any {
             // Ended with nothing finalized: keep the last hypothesis rather than lose it.
@@ -577,10 +588,14 @@ impl Workspace {
         let (label, live) = match self.dictation.session.as_ref() {
             Some(session) => {
                 let s = lock(&session.shared);
+                let transcribing = session.stop_at.is_some() && s.engine.as_deref() == Some("whisper");
                 let state = match (session.stop_at, s.engine.as_deref()) {
+                    // The helper's note carries progress ("Transcribing 3s", download %).
+                    _ if transcribing => s.note.clone().unwrap_or_else(|| "Transcribing".into()),
                     (Some(_), _) => "Finishing".to_string(),
                     (None, None) => "Starting microphone".to_string(),
                     (None, Some("windows")) => "Listening".to_string(),
+                    (None, Some("whisper")) => "Listening (Whisper)".to_string(),
                     (None, Some(_)) => "Listening (offline)".to_string(),
                 };
                 let mut text = format!("\u{25cf} {state}");
@@ -591,7 +606,7 @@ impl Workspace {
                 if !s.partial.is_empty() {
                     text.push_str(": ");
                     text.push_str(&tail_chars(&s.partial, 60));
-                } else if let Some(note) = s.note.as_ref().filter(|_| !session.pasted_any) {
+                } else if let Some(note) = s.note.as_ref().filter(|_| !session.pasted_any && !transcribing) {
                     text.push_str(". ");
                     text.push_str(note);
                 }
@@ -731,7 +746,11 @@ mod tests {
         assert_eq!(v.pause_ms, 600);
         v.next_language();
         assert_eq!(v.language, "en-US");
-        assert_eq!(VoiceEngine::Offline.next(), VoiceEngine::Auto);
+        assert_eq!(VoiceEngine::Offline.next(), VoiceEngine::Whisper);
+        // Profiles saved before Whisper existed (`engine = "auto"`) now use Whisper.
+        let legacy: VoiceSettings = toml::from_str("engine = \"auto\"").unwrap();
+        assert_eq!(legacy.engine, VoiceEngine::Whisper);
+        assert_eq!(VoiceEngine::Whisper.env(), "whisper");
 
         v.engine = VoiceEngine::Windows;
         v.auto_send = true;

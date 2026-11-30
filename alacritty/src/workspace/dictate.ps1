@@ -248,6 +248,135 @@ function Run-WinRT {
     }
 }
 
+# Local Whisper (whisper.cpp): record the microphone to a WAV with MCI while the user talks,
+# then transcribe it on stop. Binary and model are downloaded once into <data>\whisper.
+$whisperDir = Join-Path $stateDir 'whisper'
+$whisperBinUrl = 'https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip'
+$whisperModel = 'ggml-small.en-q5_1.bin'
+$whisperModelUrl = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$whisperModel"
+# Coding vocabulary so names and tools are spelled the way they are typed.
+$whisperPrompt = 'jcode, Rust, cargo, Git, GitHub, PowerShell, refactor, TypeScript, Python, npm, README, JSON, API.'
+
+Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices; using System.Text;
+namespace JcodePlus {
+    public static class Mci {
+        [DllImport("winmm.dll", CharSet = CharSet.Unicode)] static extern int mciSendStringW(string cmd, StringBuilder ret, int len, IntPtr cb);
+        [DllImport("winmm.dll", CharSet = CharSet.Unicode)] static extern bool mciGetErrorStringW(int err, StringBuilder buf, int len);
+        public static string Send(string cmd) {
+            var sb = new StringBuilder(256);
+            int e = mciSendStringW(cmd, sb, 256, IntPtr.Zero);
+            if (e != 0) { var eb = new StringBuilder(256); mciGetErrorStringW(e, eb, 256); throw new Exception("recording failed: " + eb.ToString()); }
+            return sb.ToString();
+        }
+    }
+}
+'@
+
+function Whisper-Cli { Join-Path $whisperDir 'bin\Release\whisper-cli.exe' }
+function Whisper-ModelPath { Join-Path $whisperDir $whisperModel }
+
+# Start downloading whatever is missing. Returns a list of pending downloads.
+function Start-WhisperDownloads {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    New-Item -ItemType Directory -Force $whisperDir | Out-Null
+    $jobs = @()
+    if (-not (Test-Path (Whisper-Cli))) {
+        $zip = Join-Path $whisperDir 'whisper-bin-x64.zip'
+        $wc = New-Object System.Net.WebClient
+        $jobs += [pscustomobject]@{ Name = 'speech engine'; Tmp = "$zip.part"; Final = $zip; Size = 9100000; Task = $wc.DownloadFileTaskAsync($whisperBinUrl, "$zip.part"); Zip = $true }
+    }
+    if (-not (Test-Path (Whisper-ModelPath))) {
+        $m = Whisper-ModelPath
+        $wc = New-Object System.Net.WebClient
+        $jobs += [pscustomobject]@{ Name = 'speech model'; Tmp = "$m.part"; Final = $m; Size = 190098681; Task = $wc.DownloadFileTaskAsync($whisperModelUrl, "$m.part"); Zip = $false }
+    }
+    return ,$jobs
+}
+
+# One progress line for running downloads; finishes completed ones. $true when all done.
+$script:lastDlNote = [DateTime]::MinValue
+function Pump-Downloads($jobs) {
+    $done = $true
+    $have = 0; $total = 0
+    foreach ($j in $jobs) {
+        $total += $j.Size
+        if ($j.Task.IsFaulted) { throw "could not download the $($j.Name): $($j.Task.Exception.InnerException.Message)" }
+        if ($j.Task.IsCompleted) {
+            if (Test-Path $j.Tmp) {
+                Move-Item -Force $j.Tmp $j.Final
+                if ($j.Zip) {
+                    Expand-Archive -Force $j.Final (Join-Path $whisperDir 'bin')
+                    Remove-Item $j.Final -ErrorAction SilentlyContinue
+                }
+            }
+            $have += $j.Size
+        } else {
+            $done = $false
+            if (Test-Path $j.Tmp) { $have += (Get-Item $j.Tmp).Length }
+        }
+    }
+    if (-not $done -and ([DateTime]::UtcNow - $script:lastDlNote).TotalMilliseconds -ge 700) {
+        $pct = [int](100 * $have / [Math]::Max(1, $total))
+        Say 'NOTE' ("Downloading Whisper (first time only, {0} MB) {1}%" -f [int]($total / 1MB), $pct)
+        $script:lastDlNote = [DateTime]::UtcNow
+    }
+    return $done
+}
+
+function Run-Whisper {
+    $jobs = Start-WhisperDownloads
+    $wav = $env:JCODE_PLUS_DICTATE_WAV
+    $recorded = $null
+    if (-not $wav) {
+        $recorded = Join-Path $stateDir 'dictation.wav'
+        Remove-Item $recorded -ErrorAction SilentlyContinue
+        try { [JcodePlus.Mci]::Send('close jprec') | Out-Null } catch {}
+        [JcodePlus.Mci]::Send('open new type waveaudio alias jprec') | Out-Null
+        [JcodePlus.Mci]::Send('set jprec bitspersample 16 channels 1 samplespersec 16000 bytespersec 32000 alignment 2') | Out-Null
+        [JcodePlus.Mci]::Send('record jprec') | Out-Null
+        Say 'READY' 'whisper'
+        try {
+            while (-not (StopRequested)) {
+                Start-Sleep -Milliseconds 60
+                Pump-Level
+                if ($jobs.Count) { $null = Pump-Downloads $jobs }
+            }
+            [JcodePlus.Mci]::Send('stop jprec') | Out-Null
+            [JcodePlus.Mci]::Send("save jprec `"$recorded`"") | Out-Null
+        } finally {
+            try { [JcodePlus.Mci]::Send('close jprec') | Out-Null } catch {}
+        }
+        $wav = $recorded
+    } else {
+        Say 'READY' 'whisper'
+    }
+    while ($jobs.Count -and -not (Pump-Downloads $jobs)) { Start-Sleep -Milliseconds 200 }
+    if ($jobs.Count) { $null = Pump-Downloads $jobs }
+
+    Say 'NOTE' 'Transcribing'
+    $threads = [Math]::Max(2, [Math]::Min(8, [Environment]::ProcessorCount))
+    $outBase = Join-Path $stateDir 'dictation-out'
+    Remove-Item "$outBase.txt" -ErrorAction SilentlyContinue
+    $wargs = @('-m', (Whisper-ModelPath), '-f', $wav, '-l', 'en', '-t', "$threads", '-nt', '-np', '-otxt', '-of', $outBase, '--prompt', $whisperPrompt)
+    $quoted = ($wargs | ForEach-Object { if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' '
+    $p = Start-Process -FilePath (Whisper-Cli) -ArgumentList $quoted -WindowStyle Hidden -PassThru
+    $started = [DateTime]::UtcNow
+    while (-not $p.HasExited) {
+        Start-Sleep -Milliseconds 250
+        $secs = [int]([DateTime]::UtcNow - $started).TotalSeconds
+        Say 'NOTE' "Transcribing ${secs}s"
+    }
+    if (-not (Test-Path "$outBase.txt")) { throw "Whisper failed (exit code $($p.ExitCode))" }
+    $text = (Get-Content "$outBase.txt" -Raw -Encoding UTF8)
+    # Drop non-speech tags such as [BLANK_AUDIO], (music), [typing].
+    $text = ($text -replace '\[[^\]]*\]', ' ' -replace '\([^\)]*\)', ' ' -replace '\s+', ' ').Trim()
+    if ($text) { Say 'FINAL' $text }
+    if ($recorded) { Remove-Item $recorded -ErrorAction SilentlyContinue }
+    Remove-Item "$outBase.txt" -ErrorAction SilentlyContinue
+    Say 'DONE' ''
+}
+
 function Run-Sapi {
     Add-Type -AssemblyName System.Speech
     $eng = $null
@@ -318,6 +447,7 @@ try {
     }
 
     $engine = "$env:JCODE_PLUS_DICTATE_ENGINE".Trim().ToLowerInvariant()
+    if ($engine -eq 'whisper') { Run-Whisper; exit 0 }
     $useSapi = $engine -eq 'sapi' -or $engine -eq 'offline' -or $env:JCODE_PLUS_DICTATE_WAV
     if (-not $useSapi -and $engine -ne 'windows' -and (Test-Path $winrtBrokenFile)) {
         $age = [DateTime]::UtcNow - (Get-Item $winrtBrokenFile).LastWriteTimeUtc
