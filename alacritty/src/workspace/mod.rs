@@ -575,6 +575,10 @@ impl Workspace {
 
     pub fn set_active_title(&mut self, title: &str) {
         let id = self.active_pane_id();
+        // Info views (Settings, Theme Studio, ...) keep their own titles.
+        if self.panes.get(&id).is_some_and(|p| !p.is_terminal()) {
+            return;
+        }
         if let Some(p) = self.panes.get_mut(&id) {
             p.title = title.to_string();
         }

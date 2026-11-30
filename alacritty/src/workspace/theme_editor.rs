@@ -845,7 +845,12 @@ impl Workspace {
         let mut changed = false;
         let generation = tc::generation();
         if generation != self.themes.seen_gen {
+            // Only background scans get here (explicit actions sync `seen_gen` themselves).
+            log::info!("theme files changed on disk (generation {generation})");
             self.themes.seen_gen = generation;
+            if self.themes.editor.is_none() {
+                self.themes.say("Theme files changed on disk and were reloaded", Tone::Info);
+            }
             changed |= self.themes_refresh_active();
             changed |= self.themes_reload_editor();
             let n = tc::entries().len();
@@ -870,6 +875,7 @@ impl Workspace {
 
     /// Window focus: re-scan the themes folder in the background (hot reload).
     pub fn themes_on_focus(&mut self, window_id: WindowId, proxy: &EventLoopProxy<Event>) {
+        log::debug!("window focused: re-scanning theme files");
         tc::rescan_async(wake(proxy, window_id));
     }
 
