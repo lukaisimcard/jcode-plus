@@ -22,10 +22,15 @@ pub enum StudioThemeId {
     EmeraldStudio,
     WarmEmber,
     DaylightStudio,
+    /// Windows 7 Aero Glass (graphite tint): neutral dark-gray glass chrome over a blurred
+    /// desktop, near-black panes.
+    Aero,
+    /// Frutiger Aero: bright sky glass, glossy aqua and lime, bubbles.
+    FrutigerAero,
 }
 
 impl StudioThemeId {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::T3Code,
         Self::OnyxBlack,
         Self::T3Obsidian,
@@ -33,6 +38,8 @@ impl StudioThemeId {
         Self::EmeraldStudio,
         Self::WarmEmber,
         Self::DaylightStudio,
+        Self::Aero,
+        Self::FrutigerAero,
     ];
 
     pub fn next(self) -> Self {
@@ -43,7 +50,9 @@ impl StudioThemeId {
             Self::MidnightSlate => Self::EmeraldStudio,
             Self::EmeraldStudio => Self::WarmEmber,
             Self::WarmEmber => Self::DaylightStudio,
-            Self::DaylightStudio => Self::T3Code,
+            Self::DaylightStudio => Self::Aero,
+            Self::Aero => Self::FrutigerAero,
+            Self::FrutigerAero => Self::T3Code,
         }
     }
 
@@ -56,6 +65,8 @@ impl StudioThemeId {
             Self::EmeraldStudio => "Emerald Studio",
             Self::WarmEmber => "Warm Ember",
             Self::DaylightStudio => "Daylight Studio",
+            Self::Aero => "Aero Glass",
+            Self::FrutigerAero => "Frutiger Aero",
         }
     }
 
@@ -80,6 +91,7 @@ impl StudioThemeId {
                 warning: Rgb::new(0xfa, 0xcc, 0x15),
                 danger: Rgb::new(0xf8, 0x71, 0x71),
                 is_light: false,
+                style: StudioStyle::FLAT,
             },
             Self::OnyxBlack => StudioPalette {
                 window_bg: Rgb::new(0x00, 0x00, 0x00),
@@ -100,6 +112,7 @@ impl StudioThemeId {
                 warning: Rgb::new(0xfb, 0xbf, 0x24),
                 danger: Rgb::new(0xf8, 0x71, 0x71),
                 is_light: false,
+                style: StudioStyle::FLAT,
             },
             Self::T3Obsidian => StudioPalette {
                 window_bg: Rgb::new(0x09, 0x0b, 0x10),
@@ -120,6 +133,7 @@ impl StudioThemeId {
                 warning: Rgb::new(0xfb, 0xbf, 0x24),
                 danger: Rgb::new(0xf8, 0x71, 0x71),
                 is_light: false,
+                style: StudioStyle::FLAT,
             },
             Self::MidnightSlate => StudioPalette {
                 window_bg: Rgb::new(0x08, 0x0b, 0x10),
@@ -140,6 +154,7 @@ impl StudioThemeId {
                 warning: Rgb::new(0xd2, 0x99, 0x22),
                 danger: Rgb::new(0xf8, 0x51, 0x49),
                 is_light: false,
+                style: StudioStyle::FLAT,
             },
             Self::EmeraldStudio => StudioPalette {
                 window_bg: Rgb::new(0x07, 0x0f, 0x0e),
@@ -160,6 +175,7 @@ impl StudioThemeId {
                 warning: Rgb::new(0xfb, 0xbf, 0x24),
                 danger: Rgb::new(0xf8, 0x71, 0x71),
                 is_light: false,
+                style: StudioStyle::FLAT,
             },
             Self::WarmEmber => StudioPalette {
                 window_bg: Rgb::new(0x10, 0x0d, 0x0c),
@@ -180,6 +196,7 @@ impl StudioThemeId {
                 warning: Rgb::new(0xfb, 0xbf, 0x24),
                 danger: Rgb::new(0xfb, 0x71, 0x85),
                 is_light: false,
+                style: StudioStyle::FLAT,
             },
             Self::DaylightStudio => StudioPalette {
                 window_bg: Rgb::new(0xec, 0xf0, 0xf6),
@@ -200,8 +217,279 @@ impl StudioThemeId {
                 warning: Rgb::new(0xd9, 0x77, 0x06),
                 danger: Rgb::new(0xdc, 0x26, 0x26),
                 is_light: true,
+                style: StudioStyle::FLAT,
+            },
+            Self::Aero => StudioPalette {
+                window_bg: Rgb::new(0x1e, 0x1e, 0x1e),
+                sidebar_bg: Rgb::new(0x1a, 0x1a, 0x1a),
+                topbar_bg: Rgb::new(0x24, 0x24, 0x24),
+                statusbar_bg: Rgb::new(0x22, 0x22, 0x22),
+                pane_bg: Rgb::new(0x14, 0x14, 0x14),
+                pane_header_bg: Rgb::new(0x20, 0x20, 0x20),
+                pill_bg: Rgb::new(0x1c, 0x1c, 0x1c),
+                pill_active_bg: Rgb::new(0x2e, 0x2e, 0x2e),
+                border: Rgb::new(0x30, 0x30, 0x30),
+                border_focus: Rgb::new(0x5a, 0x5a, 0x5a),
+                text_primary: Rgb::new(0xe4, 0xe4, 0xe4),
+                text_muted: Rgb::new(0x8c, 0x8c, 0x8c),
+                accent: Rgb::new(0xb4, 0xb4, 0xb4),
+                accent_alt: Rgb::new(0x9a, 0xa4, 0xa8),
+                success: Rgb::new(0x8c, 0xc0, 0x8c),
+                warning: Rgb::new(0xd4, 0xb4, 0x6c),
+                danger: Rgb::new(0xd8, 0x76, 0x76),
+                is_light: false,
+                style: StudioStyle::AERO,
+            },
+            Self::FrutigerAero => StudioPalette {
+                window_bg: Rgb::new(0xc4, 0xe4, 0xf8),
+                sidebar_bg: Rgb::new(0xe2, 0xf2, 0xfc),
+                topbar_bg: Rgb::new(0x86, 0xc8, 0xf0),
+                statusbar_bg: Rgb::new(0xd4, 0xec, 0xfa),
+                pane_bg: Rgb::new(0xf4, 0xfa, 0xfe),
+                pane_header_bg: Rgb::new(0xd2, 0xea, 0xfa),
+                pill_bg: Rgb::new(0xf4, 0xfa, 0xff),
+                pill_active_bg: Rgb::new(0xbf, 0xe4, 0xfb),
+                border: Rgb::new(0x8c, 0xbc, 0xdf),
+                border_focus: Rgb::new(0x1c, 0x8c, 0xdc),
+                text_primary: Rgb::new(0x0b, 0x25, 0x40),
+                text_muted: Rgb::new(0x35, 0x5f, 0x82),
+                accent: Rgb::new(0x00, 0x78, 0xc8),
+                accent_alt: Rgb::new(0x00, 0x87, 0x9a),
+                success: Rgb::new(0x3b, 0x8f, 0x1a),
+                warning: Rgb::new(0xb0, 0x6c, 0x00),
+                danger: Rgb::new(0xc6, 0x2f, 0x37),
+                is_light: true,
+                style: StudioStyle::FRUTIGER,
             },
         }
+    }
+}
+
+/// Material/shape knobs layered on top of a palette. Flat themes keep every knob off, so
+/// chrome renders exactly as before; glossy themes switch to gradients, gloss and glass.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StudioStyle {
+    /// Master switch: gradients, gloss highlights, glass buttons, transparent text cells.
+    pub glossy: bool,
+    /// Corner radius level for cards/buttons (1 = trimmed corners, up to 4).
+    pub radius: u8,
+    /// Number of strips per gradient surface (kept small for frame cost).
+    pub gradient_steps: u8,
+    /// Top bar (and focused pane header) glass gradient + alpha.
+    pub bar_top: Rgb,
+    pub bar_bottom: Rgb,
+    pub bar_alpha: f32,
+    /// Bottom status bar gradient (uses `bar_alpha`).
+    pub status_top: Rgb,
+    pub status_bottom: Rgb,
+    /// Sidebar panel gradient + alpha.
+    pub side_top: Rgb,
+    pub side_bottom: Rgb,
+    pub side_alpha: f32,
+    /// Idle button body (`button_alpha` 0 = ghost button, drawn only on hover).
+    pub button_top: Rgb,
+    pub button_bottom: Rgb,
+    pub button_alpha: f32,
+    /// Hovered button glass fill.
+    pub hover_top: Rgb,
+    pub hover_bottom: Rgb,
+    pub hover_alpha: f32,
+    /// Selected/active button glass fill and its light border.
+    pub active_top: Rgb,
+    pub active_bottom: Rgb,
+    pub active_alpha: f32,
+    pub active_border: Rgb,
+    pub active_border_alpha: f32,
+    /// Primary action (e.g. New Thread) fill.
+    pub primary_top: Rgb,
+    pub primary_bottom: Rgb,
+    pub primary_alpha: f32,
+    /// Text color on primary buttons.
+    pub primary_text: Rgb,
+    /// Dark outer border of bars/buttons.
+    pub outer_border: Rgb,
+    pub outer_border_alpha: f32,
+    /// Alpha of the 1px inner light edge (white) along the top of bars/buttons/cards.
+    pub edge_alpha: f32,
+    /// Alpha of the white gloss over the upper half of bars/buttons.
+    pub gloss_alpha: f32,
+    /// Alpha of the canvas frame/gutter glass (lets the blurred desktop show through).
+    pub glass_alpha: f32,
+    /// Gloss/edge color and focused-card glow color.
+    pub highlight: Rgb,
+    pub glow: Rgb,
+    /// Draw a 1px offset shadow under chrome text.
+    pub text_shadow: bool,
+    pub text_shadow_color: Rgb,
+    /// Decorative bubbles (Frutiger only).
+    pub bubbles: bool,
+    /// Window background opacity used when the profile opacity is left at 100%.
+    pub window_opacity: f32,
+    /// Request real blur behind the window (DWM blur on Windows).
+    pub window_blur: bool,
+    /// Terminal cursor / selection colors (`None` keeps the user's config).
+    pub cursor: Option<(Rgb, Rgb)>,
+    pub selection: Option<(Rgb, Rgb)>,
+    /// Bright ANSI colors and normal magenta tuned for the theme.
+    pub bright: Option<[Rgb; 8]>,
+    pub magenta: Option<Rgb>,
+}
+
+const BLACK: Rgb = Rgb::new(0, 0, 0);
+const WHITE: Rgb = Rgb::new(0xff, 0xff, 0xff);
+
+impl StudioStyle {
+    pub const FLAT: Self = Self {
+        glossy: false,
+        radius: 1,
+        gradient_steps: 1,
+        bar_top: BLACK,
+        bar_bottom: BLACK,
+        bar_alpha: 1.0,
+        status_top: BLACK,
+        status_bottom: BLACK,
+        side_top: BLACK,
+        side_bottom: BLACK,
+        side_alpha: 1.0,
+        button_top: BLACK,
+        button_bottom: BLACK,
+        button_alpha: 0.0,
+        hover_top: BLACK,
+        hover_bottom: BLACK,
+        hover_alpha: 0.0,
+        active_top: BLACK,
+        active_bottom: BLACK,
+        active_alpha: 0.0,
+        active_border: BLACK,
+        active_border_alpha: 0.0,
+        primary_top: BLACK,
+        primary_bottom: BLACK,
+        primary_alpha: 0.0,
+        primary_text: WHITE,
+        outer_border: BLACK,
+        outer_border_alpha: 0.0,
+        edge_alpha: 0.0,
+        gloss_alpha: 0.0,
+        glass_alpha: 1.0,
+        highlight: WHITE,
+        glow: WHITE,
+        text_shadow: false,
+        text_shadow_color: BLACK,
+        bubbles: false,
+        window_opacity: 1.0,
+        window_blur: false,
+        cursor: None,
+        selection: None,
+        bright: None,
+        magenta: None,
+    };
+
+    /// Aero Glass, graphite tint: neutral dark-gray translucent chrome over DWM blur, faint
+    /// gloss, thin light inner edge, dark outer border. No colored accents in the chrome.
+    pub const AERO: Self = Self {
+        glossy: true,
+        radius: 3,
+        gradient_steps: 8,
+        bar_top: Rgb::new(0x2a, 0x2a, 0x2a),
+        bar_bottom: Rgb::new(0x1e, 0x1e, 0x1e),
+        bar_alpha: 0.74,
+        status_top: Rgb::new(0x26, 0x26, 0x26),
+        status_bottom: Rgb::new(0x1e, 0x1e, 0x1e),
+        side_top: Rgb::new(0x1a, 0x1a, 0x1a),
+        side_bottom: Rgb::new(0x17, 0x17, 0x17),
+        side_alpha: 0.96,
+        button_top: Rgb::new(0x2a, 0x2a, 0x2a),
+        button_bottom: Rgb::new(0x1e, 0x1e, 0x1e),
+        button_alpha: 0.0,
+        hover_top: WHITE,
+        hover_bottom: WHITE,
+        hover_alpha: 0.06,
+        active_top: WHITE,
+        active_bottom: WHITE,
+        active_alpha: 0.11,
+        active_border: WHITE,
+        active_border_alpha: 0.18,
+        primary_top: WHITE,
+        primary_bottom: WHITE,
+        primary_alpha: 0.10,
+        primary_text: Rgb::new(0xe4, 0xe4, 0xe4),
+        outer_border: BLACK,
+        outer_border_alpha: 0.50,
+        edge_alpha: 0.09,
+        gloss_alpha: 0.06,
+        glass_alpha: 0.74,
+        highlight: WHITE,
+        glow: Rgb::new(0x5a, 0x5a, 0x5a),
+        text_shadow: true,
+        text_shadow_color: Rgb::new(0x05, 0x05, 0x05),
+        bubbles: false,
+        window_opacity: 0.95,
+        window_blur: true,
+        cursor: Some((Rgb::new(0x12, 0x12, 0x12), Rgb::new(0xd0, 0xd0, 0xd0))),
+        selection: Some((Rgb::new(0xf0, 0xf0, 0xf0), Rgb::new(0x3c, 0x3c, 0x3c))),
+        bright: None,
+        magenta: None,
+    };
+
+    /// Frutiger Aero: bright sky glass, glossy white pills, lime primary, bubbles.
+    pub const FRUTIGER: Self = Self {
+        glossy: true,
+        radius: 4,
+        gradient_steps: 10,
+        bar_top: Rgb::new(0xc6, 0xe9, 0xfc),
+        bar_bottom: Rgb::new(0x4c, 0xa6, 0xe4),
+        bar_alpha: 0.80,
+        status_top: Rgb::new(0xef, 0xf8, 0xfe),
+        status_bottom: Rgb::new(0xb6, 0xdc, 0xf5),
+        side_top: Rgb::new(0xee, 0xf8, 0xfe),
+        side_bottom: Rgb::new(0xc2, 0xe3, 0xf7),
+        side_alpha: 0.80,
+        button_top: Rgb::new(0xfc, 0xfe, 0xff),
+        button_bottom: Rgb::new(0xc4, 0xe5, 0xfa),
+        button_alpha: 1.0,
+        hover_top: Rgb::new(0xfc, 0xfe, 0xff),
+        hover_bottom: Rgb::new(0xa8, 0xdc, 0xfb),
+        hover_alpha: 1.0,
+        active_top: Rgb::new(0xfc, 0xfe, 0xff),
+        active_bottom: Rgb::new(0x9a, 0xd4, 0xf8),
+        active_alpha: 1.0,
+        active_border: Rgb::new(0x1c, 0x8c, 0xdc),
+        active_border_alpha: 1.0,
+        primary_top: Rgb::new(0xb4, 0xe8, 0x6e),
+        primary_bottom: Rgb::new(0x5a, 0xa8, 0x24),
+        primary_alpha: 1.0,
+        primary_text: Rgb::new(0x0d, 0x33, 0x05),
+        outer_border: Rgb::new(0x5c, 0x9c, 0xcc),
+        outer_border_alpha: 1.0,
+        edge_alpha: 0.75,
+        gloss_alpha: 0.38,
+        glass_alpha: 0.80,
+        highlight: WHITE,
+        glow: Rgb::new(0x9a, 0xe0, 0xff),
+        text_shadow: true,
+        text_shadow_color: Rgb::new(0xf4, 0xfb, 0xff),
+        bubbles: true,
+        window_opacity: 0.92,
+        window_blur: true,
+        cursor: Some((WHITE, Rgb::new(0x00, 0xa2, 0xe8))),
+        selection: Some((Rgb::new(0x0b, 0x25, 0x40), Rgb::new(0xa8, 0xd8, 0xf8))),
+        bright: Some([
+            Rgb::new(0x6a, 0x86, 0xa0),
+            Rgb::new(0xd8, 0x3a, 0x44),
+            Rgb::new(0x4c, 0xa0, 0x2a),
+            Rgb::new(0xc2, 0x80, 0x00),
+            Rgb::new(0x1c, 0x8c, 0xdc),
+            Rgb::new(0x9a, 0x4c, 0xc8),
+            Rgb::new(0x00, 0x9e, 0xb4),
+            Rgb::new(0x23, 0x41, 0x5e),
+        ]),
+        magenta: Some(Rgb::new(0x8a, 0x3f, 0xb8)),
+    };
+}
+
+impl Default for StudioStyle {
+    fn default() -> Self {
+        Self::FLAT
     }
 }
 
@@ -225,6 +513,8 @@ pub struct StudioPalette {
     pub warning: Rgb,
     pub danger: Rgb,
     pub is_light: bool,
+    /// Material/shape layer (gradients, gloss, glass). `StudioStyle::FLAT` for flat themes.
+    pub style: StudioStyle,
 }
 
 impl StudioPalette {
@@ -388,7 +678,135 @@ impl StudioProfile {
         config.colors.normal.green = pal.success;
         config.colors.normal.yellow = pal.warning;
         config.colors.normal.red = pal.danger;
-        config.window.opacity = Percentage::new(self.opacity.clamp(0.65, 1.0));
+        config.window.opacity = Percentage::new(self.effective_opacity());
+        config.window.blur = pal.style.window_blur;
+        Self::apply_style_colors(&pal, config);
         config.font = config.font.clone().with_size(crossfont::Size::new(self.font_size_px.clamp(7.0, 28.0)));
+    }
+
+    /// Window background opacity: the profile value, or the theme's glass level when the
+    /// profile is left at 100%.
+    pub fn effective_opacity(&self) -> f32 {
+        let user = self.opacity.clamp(0.65, 1.0);
+        let style = self.palette().style;
+        if style.glossy && user >= 0.999 { style.window_opacity } else { user }
+    }
+
+    /// Theme-owned terminal colors (cursor, selection, bright ANSI, magenta) from the style.
+    /// Values still holding another theme's override are reset to stock first, so switching
+    /// back to a flat theme restores the user's colors.
+    fn apply_style_colors(pal: &StudioPalette, config: &mut UiConfig) {
+        use crate::config::color::{BrightColors, InvertedCellColors, NormalColors};
+        use crate::display::color::CellRgb;
+
+        let inverted = |(fg, bg): (Rgb, Rgb)| InvertedCellColors {
+            foreground: CellRgb::Rgb(fg),
+            background: CellRgb::Rgb(bg),
+        };
+        let bright = |c: [Rgb; 8]| BrightColors {
+            black: c[0],
+            red: c[1],
+            green: c[2],
+            yellow: c[3],
+            blue: c[4],
+            magenta: c[5],
+            cyan: c[6],
+            white: c[7],
+        };
+        for other in StudioThemeId::ALL.map(|t| t.palette().style) {
+            if other.cursor.map(inverted) == Some(config.colors.cursor) {
+                config.colors.cursor = InvertedCellColors::default();
+            }
+            if other.selection.map(inverted) == Some(config.colors.selection) {
+                config.colors.selection = InvertedCellColors::default();
+            }
+            if other.bright.map(bright).as_ref() == Some(&config.colors.bright) {
+                config.colors.bright = BrightColors::default();
+            }
+            if other.magenta == Some(config.colors.normal.magenta) {
+                config.colors.normal.magenta = NormalColors::default().magenta;
+            }
+        }
+        let st = &pal.style;
+        if let Some(c) = st.cursor {
+            config.colors.cursor = inverted(c);
+        }
+        if let Some(c) = st.selection {
+            config.colors.selection = inverted(c);
+        }
+        if let Some(c) = st.bright {
+            config.colors.bright = bright(c);
+        }
+        if let Some(c) = st.magenta {
+            config.colors.normal.magenta = c;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn theme_cycle_visits_every_theme_once() {
+        let mut seen = Vec::new();
+        let mut t = StudioThemeId::default();
+        for _ in 0..StudioThemeId::ALL.len() {
+            assert!(!seen.contains(&t));
+            seen.push(t);
+            t = t.next();
+        }
+        assert_eq!(t, StudioThemeId::default());
+        assert!(seen.contains(&StudioThemeId::Aero));
+        assert_eq!(StudioThemeId::DaylightStudio.next(), StudioThemeId::Aero);
+        assert_eq!(StudioThemeId::Aero.next(), StudioThemeId::FrutigerAero);
+    }
+
+    #[test]
+    fn only_aero_themes_are_glossy_and_persist() {
+        for t in StudioThemeId::ALL {
+            let glossy = matches!(t, StudioThemeId::Aero | StudioThemeId::FrutigerAero);
+            assert_eq!(t.palette().style.glossy, glossy, "{t:?}");
+        }
+        let profile = StudioProfile { theme: StudioThemeId::Aero, ..Default::default() };
+        let raw = toml::to_string_pretty(&profile).unwrap();
+        let back: StudioProfile = toml::from_str(&raw).unwrap();
+        assert_eq!(back.theme, StudioThemeId::Aero);
+        assert!(back.effective_opacity() < 1.0);
+        assert_eq!(StudioProfile::default().effective_opacity(), 1.0);
+    }
+
+    #[test]
+    fn aero_is_neutral_dark_graphite() {
+        let p = StudioThemeId::Aero.palette();
+        let chroma = |c: Rgb| c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b);
+        for c in [p.window_bg, p.sidebar_bg, p.topbar_bg, p.statusbar_bg, p.pane_bg, p.border, p.text_primary] {
+            assert!(chroma(c) <= 4, "{c:?} is tinted");
+        }
+        let s = p.style;
+        for c in [s.bar_top, s.bar_bottom, s.side_top, s.hover_top, s.active_top, s.primary_top] {
+            assert!(chroma(c) <= 4, "{c:?} is tinted");
+        }
+        assert!(p.pane_bg.r < 0x20 && s.bar_top.r < 0x30, "low luminance");
+        assert!(s.gloss_alpha <= 0.08 && s.hover_alpha <= 0.08 && !s.bubbles);
+    }
+
+    #[test]
+    fn switching_away_from_glossy_restores_terminal_colors() {
+        let mut cfg = UiConfig::default();
+        let stock_cursor = cfg.colors.cursor;
+        let stock_bright = cfg.colors.bright.clone();
+        for theme in [StudioThemeId::FrutigerAero, StudioThemeId::Aero] {
+            let glossy = StudioProfile { theme, ..Default::default() };
+            glossy.apply_to_ui_config(&mut cfg);
+            assert_ne!(cfg.colors.cursor, stock_cursor);
+            assert!(cfg.window.blur);
+        }
+        // Frutiger's bright colors were dropped when switching to Aero (which keeps stock).
+        assert_eq!(cfg.colors.bright, stock_bright);
+        StudioProfile::default().apply_to_ui_config(&mut cfg);
+        assert_eq!(cfg.colors.cursor, stock_cursor);
+        assert!(!cfg.window.blur);
+        assert_eq!(cfg.window_opacity(), 1.0);
     }
 }

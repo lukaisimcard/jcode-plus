@@ -487,9 +487,20 @@ impl Workspace {
         for (id, pane) in payload.panes.drain() {
             self.panes.insert(id, pane);
         }
-        self.tabs.push(tab);
-        self.active_tab = self.tabs.len() - 1;
-        self.apply_tab_sort_preserving(tab_id);
+        match index {
+            Some(i) => {
+                let i = i.min(self.tabs.len());
+                self.tabs.insert(i, tab);
+                self.active_tab = i;
+                self.tab_sort = TabSortMode::Manual;
+            },
+            None => {
+                self.tabs.push(tab);
+                self.active_tab = self.tabs.len() - 1;
+                self.apply_tab_sort_preserving(tab_id);
+            },
+        }
+        self.clear_active_unread();
         self.profile.show_top_bar = true;
     }
 
@@ -974,6 +985,8 @@ impl Workspace {
 
         let mut overlay = WorkspaceRenderOverlay::default();
         let pal = self.profile.palette();
+        overlay.transparent_text = pal.style.glossy;
+        overlay.text_shadow = pal.style.text_shadow.then_some(pal.style.text_shadow_color);
         let cw = window_size.cell_width();
         let ch = window_size.cell_height();
         let sidebar_rect = self.sidebar_rect(window_size);
@@ -987,6 +1000,8 @@ impl Workspace {
         let top_bar_h = if self.tab_bar_visible() { TabBarLayout::height_for_cell(ch) } else { 0.0 };
         let status_h =
             if self.profile.show_status_bar { StatusBarLayout::height_for_cell(ch) } else { 0.0 };
+        // Glass themes let the blurred desktop tint the canvas gutters.
+        let gutter_alpha = if pal.style.glossy { pal.style.bar_alpha } else { 1.0 };
 
         // Top gutter between top bar and pane bounds.
         if bounds.y > top_bar_h {
@@ -996,7 +1011,7 @@ impl Workspace {
                 width: (win_w - sidebar_rect.width).max(0.0),
                 height: bounds.y - top_bar_h,
                 color: pal.window_bg,
-                alpha: 1.0,
+                alpha: gutter_alpha,
             });
         }
         // Bottom gutter between pane bounds and status bar.
@@ -1007,7 +1022,7 @@ impl Workspace {
                 width: (win_w - sidebar_rect.width).max(0.0),
                 height: (win_h - status_h - bottom_y).max(0.0),
                 color: pal.window_bg,
-                alpha: 1.0,
+                alpha: gutter_alpha,
             });
         }
         // Left gutter between sidebar and pane bounds.
@@ -1018,7 +1033,7 @@ impl Workspace {
                 width: bounds.x - sidebar_rect.width,
                 height: bounds.height,
                 color: pal.window_bg,
-                alpha: 1.0,
+                alpha: gutter_alpha,
             });
         }
         // Right gutter.
@@ -1029,7 +1044,7 @@ impl Workspace {
                 width: win_w - right_x,
                 height: bounds.height,
                 color: pal.window_bg,
-                alpha: 1.0,
+                alpha: gutter_alpha,
             });
         }
 
@@ -1041,7 +1056,7 @@ impl Workspace {
                 width: div.rect.width,
                 height: div.rect.height,
                 color: pal.window_bg,
-                alpha: 1.0,
+                alpha: gutter_alpha,
             });
             if div.rect.width > div.rect.height {
                 overlay.rects.push(OverlayRect {
@@ -1076,29 +1091,57 @@ impl Workspace {
             let is_focused = pane_id == focused;
             let border_col = if is_focused { pal.border_focus } else { pal.border };
 
-            // 1px rounded-look card frame around the pane.
-            chrome::rounded_frame(&mut overlay.rects, outer, border_col);
+            if pal.style.glossy {
+                // Glass card: soft glow ring on focus, theme border, faint inner light edge.
+                let st = &pal.style;
+                if is_focused {
+                    let glow = PaneRect::new(outer.x - 1.0, outer.y - 1.0, outer.width + 2.0, outer.height + 2.0);
+                    chrome::rounded_frame_r(&mut overlay.rects, glow, st.glow, 0.35, st.radius);
+                }
+                let (bc, ba) = if is_focused {
+                    (st.active_border, st.active_border_alpha)
+                } else {
+                    (st.outer_border, st.outer_border_alpha)
+                };
+                chrome::rounded_frame_r(&mut overlay.rects, outer, bc, ba, st.radius);
+                let shine = PaneRect::new(outer.x + 1.0, outer.y + 1.0, outer.width - 2.0, outer.height - 2.0);
+                chrome::rounded_frame_r(&mut overlay.rects, shine, st.highlight, st.edge_alpha, st.radius.saturating_sub(1));
+            } else {
+                // 1px rounded-look card frame around the pane.
+                chrome::rounded_frame(&mut overlay.rects, outer, border_col);
+            }
 
             // Optional minimal t3-style pane header.
             if header_h > 0.0 {
                 let hdr_rect = PaneRect::new(outer.x + 1.0, outer.y + 1.0, (outer.width - 2.0).max(1.0), header_h);
                 let hdr_bg = if is_focused { pal.pane_header_bg } else { pal.pane_bg };
-                overlay.rects.push(OverlayRect {
-                    x: hdr_rect.x + 1.0,
-                    y: hdr_rect.y,
-                    width: (hdr_rect.width - 2.0).max(1.0),
-                    height: hdr_rect.height - 1.0,
-                    color: hdr_bg,
-                    alpha: 1.0,
-                });
-                overlay.rects.push(OverlayRect {
-                    x: hdr_rect.x,
-                    y: hdr_rect.y + 1.0,
-                    width: hdr_rect.width,
-                    height: (hdr_rect.height - 2.0).max(1.0),
-                    color: hdr_bg,
-                    alpha: 1.0,
-                });
+                if pal.style.glossy {
+                    let st = &pal.style;
+                    let (top, bottom) = if is_focused {
+                        (st.bar_top, chrome::mix(st.bar_bottom, st.bar_top, 0.35))
+                    } else {
+                        (st.status_top, st.status_bottom)
+                    };
+                    let body = PaneRect::new(hdr_rect.x + 1.0, hdr_rect.y + 1.0, hdr_rect.width - 2.0, hdr_rect.height - 2.0);
+                    chrome::glossy_bar(&mut overlay.rects, body, top, bottom, true, st, 1.0);
+                } else {
+                    overlay.rects.push(OverlayRect {
+                        x: hdr_rect.x + 1.0,
+                        y: hdr_rect.y,
+                        width: (hdr_rect.width - 2.0).max(1.0),
+                        height: hdr_rect.height - 1.0,
+                        color: hdr_bg,
+                        alpha: 1.0,
+                    });
+                    overlay.rects.push(OverlayRect {
+                        x: hdr_rect.x,
+                        y: hdr_rect.y + 1.0,
+                        width: hdr_rect.width,
+                        height: (hdr_rect.height - 2.0).max(1.0),
+                        color: hdr_bg,
+                        alpha: 1.0,
+                    });
+                }
                 overlay.rects.push(OverlayRect {
                     x: hdr_rect.x,
                     y: hdr_rect.y + hdr_rect.height - 1.0,
@@ -1272,6 +1315,7 @@ impl Workspace {
                 tab_count: self.tabs.len(),
                 pane_count: self.panes.len(),
                 hover: self.hover_pos,
+                theme_name: Some(self.profile.theme.name()),
             };
             self.status_bar.build(
                 &params,

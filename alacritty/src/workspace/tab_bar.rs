@@ -3,7 +3,7 @@
 
 use crate::display::color::Rgb;
 use crate::display::{OverlayRect, OverlayTextLine};
-use crate::workspace::chrome::{ellipsize, is_hover, mix, rounded_rect, text_px};
+use crate::workspace::chrome::{ellipsize, glass_button, glossy_bar, is_hover, mix, rounded_rect, text_px, GlassState};
 use crate::workspace::layout::PaneRect;
 use crate::workspace::theme::StudioPalette;
 
@@ -148,15 +148,22 @@ impl TabBarLayout {
         let hover_bg = mix(bg, pal.text_primary, if pal.is_light { 0.08 } else { 0.06 });
 
         // Bar background + hairline bottom border.
-        rects.push(OverlayRect { x: 0.0, y: 0.0, width: win_w, height: bar_h - 1.0, color: bg, alpha: 1.0 });
-        rects.push(OverlayRect {
-            x: 0.0,
-            y: bar_h - 1.0,
-            width: win_w,
-            height: 1.0,
-            color: pal.border,
-            alpha: 1.0,
-        });
+        let st = &pal.style;
+        if st.glossy {
+            // Glass bar with gloss, inner edge and dark outer edge (theme.rs StudioStyle).
+            let bar = PaneRect::new(0.0, 0.0, win_w, bar_h);
+            glossy_bar(rects, bar, st.bar_top, st.bar_bottom, true, st, st.bar_alpha);
+        } else {
+            rects.push(OverlayRect { x: 0.0, y: 0.0, width: win_w, height: bar_h - 1.0, color: bg, alpha: 1.0 });
+            rects.push(OverlayRect {
+                x: 0.0,
+                y: bar_h - 1.0,
+                width: win_w,
+                height: 1.0,
+                color: pal.border,
+                alpha: 1.0,
+            });
+        }
 
         // Small helper: draw a ghost button (hover background only) and register it.
         let ghost = |zones: &mut Vec<HitZone>,
@@ -168,7 +175,17 @@ impl TabBarLayout {
                          hit: TabBarHit| {
             let hovered = is_hover(p.hover, r);
             let fill = if hovered { hover_bg } else { bg };
-            if hovered {
+            if st.glossy {
+                // Glass buttons; Frutiger gives the new-tab action its primary (lime) fill.
+                let state = if hovered {
+                    GlassState::Hover
+                } else if hit == TabBarHit::NewTerminalTab && st.bubbles {
+                    GlassState::Primary
+                } else {
+                    GlassState::Idle
+                };
+                glass_button(rects, r, state, st);
+            } else if hovered {
                 rounded_rect(rects, r, fill);
             }
             let lw = text_px(label.chars().count(), cw);
@@ -279,7 +296,9 @@ impl TabBarLayout {
             } else {
                 bg
             };
-            if chip.active || hovered {
+            if st.glossy && (chip.active || hovered) {
+                glass_button(rects, r, if chip.active { GlassState::Active } else { GlassState::Hover }, st);
+            } else if chip.active || hovered {
                 rounded_rect(rects, r, fill);
             }
             let mut tx = r.x + 10.0;

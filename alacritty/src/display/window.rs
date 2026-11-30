@@ -196,6 +196,16 @@ impl Window {
         // Set initial transparency hint.
         window.set_transparent(config.window_opacity() < 1.);
 
+        // winit ignores `with_blur` on Windows, apply DWM blur behind directly.
+        #[cfg(windows)]
+        if config.window.blur {
+            if let Ok(handle) = window.window_handle() {
+                if let RawWindowHandle::Win32(handle) = handle.as_raw() {
+                    super::windows_blur::set_blur_behind(handle.hwnd.get(), true);
+                }
+            }
+        }
+
         #[cfg(target_os = "macos")]
         use_srgb_color_space(&window);
 
@@ -374,6 +384,11 @@ impl Window {
 
     pub fn set_blur(&self, blur: bool) {
         self.window.set_blur(blur);
+        // winit's `set_blur` is a no-op on Windows: enable DWM acrylic/blur behind ourselves.
+        #[cfg(windows)]
+        if let RawWindowHandle::Win32(handle) = self.raw_window_handle() {
+            super::windows_blur::set_blur_behind(handle.hwnd.get(), blur);
+        }
     }
 
     pub fn set_maximized(&self, maximized: bool) {

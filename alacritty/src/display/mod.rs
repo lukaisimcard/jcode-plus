@@ -66,6 +66,8 @@ pub mod window;
 mod bell;
 mod damage;
 mod meter;
+#[cfg(windows)]
+mod windows_blur;
 
 /// Label for the forward terminal search bar.
 const FORWARD_SEARCH_LABEL: &str = "Search: ";
@@ -105,6 +107,11 @@ pub struct OverlayTextLine {
 pub struct WorkspaceRenderOverlay {
     pub rects: Vec<OverlayRect>,
     pub text: Vec<OverlayTextLine>,
+    /// Draw chrome text glyphs without their cell background (glossy themes paint gradients
+    /// and glass underneath, which an opaque cell background would flatten).
+    pub transparent_text: bool,
+    /// 1px offset shadow/glow color drawn under chrome text (glossy themes).
+    pub text_shadow: Option<Rgb>,
 }
 
 impl WorkspaceRenderOverlay {
@@ -1151,16 +1158,31 @@ impl Display {
         self.renderer.draw_rects(&size_info, &metrics, rects);
 
         let glyph_cache = &mut self.glyph_cache;
+        let bg_alpha = if self.workspace_overlay.transparent_text { 0.0 } else { 1.0 };
+        let shadow = self.workspace_overlay.text_shadow;
         for line in &self.workspace_overlay.text {
             if line.text.is_empty() || line.x >= size_info.width() || line.y >= size_info.height()
             {
                 continue;
             }
-            self.renderer.draw_string_at(
+            if let Some(shadow) = shadow {
+                self.renderer.draw_string_at_alpha(
+                    line.x,
+                    line.y + 1.0,
+                    shadow,
+                    line.bg,
+                    0.0,
+                    &line.text,
+                    &size_info,
+                    glyph_cache,
+                );
+            }
+            self.renderer.draw_string_at_alpha(
                 line.x,
                 line.y,
                 line.fg,
                 line.bg,
+                bg_alpha,
                 &line.text,
                 &size_info,
                 glyph_cache,

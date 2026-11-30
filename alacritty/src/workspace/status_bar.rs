@@ -5,7 +5,7 @@
 
 use crate::display::color::Rgb;
 use crate::display::{OverlayRect, OverlayTextLine};
-use crate::workspace::chrome::{ellipsize, is_hover, mix, rounded_rect, text_px};
+use crate::workspace::chrome::{ellipsize, glass_button, glossy_bar, is_hover, mix, rounded_rect, text_px, GlassState};
 use crate::workspace::layout::PaneRect;
 use crate::workspace::theme::StudioPalette;
 
@@ -37,6 +37,8 @@ pub struct StatusBarParams<'a> {
     pub tab_count: usize,
     pub pane_count: usize,
     pub hover: Option<(f32, f32)>,
+    /// Active theme name shown as a click-to-cycle theme control (None hides it).
+    pub theme_name: Option<&'a str>,
 }
 
 #[derive(Clone, Debug)]
@@ -76,16 +78,22 @@ impl StatusBarLayout {
         let bg = pal.statusbar_bg;
         let hover_bg = mix(bg, pal.text_primary, if pal.is_light { 0.08 } else { 0.06 });
         let faint = mix(pal.text_muted, bg, 0.35);
+        let st = &pal.style;
 
-        rects.push(OverlayRect { x: 0.0, y: top_y, width: win_w, height: 1.0, color: pal.border, alpha: 1.0 });
-        rects.push(OverlayRect {
-            x: 0.0,
-            y: top_y + 1.0,
-            width: win_w,
-            height: (bar_h - 1.0).max(1.0),
-            color: bg,
-            alpha: 1.0,
-        });
+        if st.glossy {
+            let bar = PaneRect::new(0.0, top_y, win_w, bar_h);
+            glossy_bar(rects, bar, st.status_top, st.status_bottom, false, st, st.bar_alpha);
+        } else {
+            rects.push(OverlayRect { x: 0.0, y: top_y, width: win_w, height: 1.0, color: pal.border, alpha: 1.0 });
+            rects.push(OverlayRect {
+                x: 0.0,
+                y: top_y + 1.0,
+                width: win_w,
+                height: (bar_h - 1.0).max(1.0),
+                color: bg,
+                alpha: 1.0,
+            });
+        }
 
         let btn_y = top_y + 3.0;
         let btn_h = (bar_h - 5.0).max(ch);
@@ -94,9 +102,16 @@ impl StatusBarLayout {
         let mut right_x = (win_w - 6.0).round();
         let save_label = if p.just_saved { "Saved" } else { "Save" };
         let save_fg = if p.just_saved { pal.success } else { pal.text_muted };
-        let buttons: [(&str, StatusBarHit, Rgb); 2] =
-            [(save_label, StatusBarHit::SaveStudio, save_fg), ("Settings", StatusBarHit::OpenSettings, pal.text_muted)];
+        let theme_label = p.theme_name.unwrap_or("");
+        let buttons: [(&str, StatusBarHit, Rgb); 3] = [
+            (save_label, StatusBarHit::SaveStudio, save_fg),
+            ("Settings", StatusBarHit::OpenSettings, pal.text_muted),
+            (theme_label, StatusBarHit::CycleTheme, pal.text_muted),
+        ];
         for (label, hit, fg) in buttons {
+            if label.is_empty() {
+                continue;
+            }
             let w = (text_px(label.chars().count(), cw) + 12.0).round();
             if right_x - w < win_w * 0.35 {
                 break;
@@ -105,18 +120,22 @@ impl StatusBarLayout {
             let r = PaneRect::new(right_x, btn_y, w, btn_h);
             let hovered = is_hover(p.hover, r);
             let fill = if hovered { hover_bg } else { bg };
-            if hovered {
+            if st.glossy {
+                // Glass pills: ghost until hovered on Aero, always visible on Frutiger.
+                let state = if hovered { GlassState::Hover } else { GlassState::Idle };
+                glass_button(rects, r, state, st);
+            } else if hovered {
                 rounded_rect(rects, r, fill);
             }
             text.push(OverlayTextLine {
                 x: (r.x + 6.0).round(),
                 y: text_y,
                 text: label.to_string(),
-                fg: if hovered { pal.text_primary } else { fg },
+                fg: if hovered || st.glossy { pal.text_primary } else { fg },
                 bg: fill,
             });
             self.zones.push(HitZone { rect: r, hit });
-            right_x -= 2.0;
+            right_x -= if st.glossy { 4.0 } else { 2.0 };
         }
 
         // Passive info: model and counts.
@@ -196,6 +215,7 @@ mod tests {
             tab_count: 2,
             pane_count: 3,
             hover: None,
+            theme_name: Some("Aero Glass"),
         };
         bar.build(&params, &pal, &mut rects, &mut text);
         assert!(text.iter().any(|t| t.text == "F:\\jcode+"));
@@ -203,7 +223,20 @@ mod tests {
         assert!(text.iter().any(|t| t.text == "claude-opus"));
         assert!(bar.zones.iter().any(|z| z.hit == StatusBarHit::SaveStudio));
         assert!(bar.zones.iter().any(|z| z.hit == StatusBarHit::OpenSettings));
+        assert!(bar.zones.iter().any(|z| z.hit == StatusBarHit::CycleTheme));
         assert!(!text.iter().any(|t| t.text.starts_with("Theme:")));
+        let flat_rects = rects.len();
+
+        // Glass themes draw a gradient bar (Aero: ghost pills, Frutiger: visible glossy
+        // pills), still within a small rect budget.
+        for theme in [StudioThemeId::Aero, StudioThemeId::FrutigerAero] {
+            let glass = theme.palette();
+            let (mut rects, mut text) = (Vec::new(), Vec::new());
+            bar.build(&params, &glass, &mut rects, &mut text);
+            assert!(rects.len() > flat_rects + 6, "{theme:?}");
+            assert!(rects.len() < 140, "{theme:?}: {} rects", rects.len());
+        }
+        assert!(bar.zones.iter().any(|z| z.hit == StatusBarHit::CycleTheme));
     }
 
     #[test]

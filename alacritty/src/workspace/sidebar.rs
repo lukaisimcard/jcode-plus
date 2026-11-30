@@ -223,14 +223,21 @@ impl SidebarLayout {
         let ah = area.height.round();
 
         // Sidebar panel background + 1px right hairline border (accent while resizing).
-        rects.push(OverlayRect {
-            x: ax,
-            y: ay,
-            width: aw - 1.0,
-            height: ah,
-            color: pal.sidebar_bg,
-            alpha: 1.0,
-        });
+        let st = &pal.style;
+        if st.glossy {
+            // Aero style hook: glass gradient panel.
+            let panel = PaneRect::new(ax, ay, aw - 1.0, ah);
+            chrome::vertical_gradient(rects, panel, st.side_top, st.side_bottom, st.gradient_steps, st.side_alpha);
+        } else {
+            rects.push(OverlayRect {
+                x: ax,
+                y: ay,
+                width: aw - 1.0,
+                height: ah,
+                color: pal.sidebar_bg,
+                alpha: 1.0,
+            });
+        }
         let (edge_w, edge_col) = if opts.edge_active { (2.0, pal.accent) } else { (1.0, pal.border) };
         rects.push(OverlayRect {
             x: ax + aw - edge_w,
@@ -260,35 +267,45 @@ impl SidebarLayout {
         if cur_y + cta_h < limit_y {
             let chev_w = cta_h;
             let cta_rect = PaneRect::new(pad_x, cur_y, (inner_w - chev_w - 4.0).max(20.0), cta_h);
-            rects.push(OverlayRect {
-                x: cta_rect.x,
-                y: cta_rect.y,
-                width: cta_rect.width,
-                height: cta_rect.height,
-                color: pal.border_focus,
-                alpha: 1.0,
-            });
-            rects.push(OverlayRect {
-                x: cta_rect.x + 1.0,
-                y: cta_rect.y + 1.0,
-                width: (cta_rect.width - 2.0).max(1.0),
-                height: (cta_rect.height - 2.0).max(1.0),
-                color: pal.pill_active_bg,
-                alpha: 1.0,
-            });
+            if st.glossy {
+                // Aero style hook: glossy primary button (theme-driven fill).
+                chrome::glass_button(rects, cta_rect, chrome::GlassState::Primary, st);
+            } else {
+                rects.push(OverlayRect {
+                    x: cta_rect.x,
+                    y: cta_rect.y,
+                    width: cta_rect.width,
+                    height: cta_rect.height,
+                    color: pal.border_focus,
+                    alpha: 1.0,
+                });
+                rects.push(OverlayRect {
+                    x: cta_rect.x + 1.0,
+                    y: cta_rect.y + 1.0,
+                    width: (cta_rect.width - 2.0).max(1.0),
+                    height: (cta_rect.height - 2.0).max(1.0),
+                    color: pal.pill_active_bg,
+                    alpha: 1.0,
+                });
+            }
             let cta_chars = ((cta_rect.width - 12.0) / cell_w).floor().max(1.0) as usize;
             text.push(OverlayTextLine {
                 x: (cta_rect.x + 8.0).round(),
                 y: text_y(cur_y, cta_h),
                 text: ellipsize("+ New Thread", cta_chars),
-                fg: pal.text_primary,
+                fg: if st.glossy { st.primary_text } else { pal.text_primary },
                 bg: pal.pill_active_bg,
             });
             self.zones.push(HitZone { rect: cta_rect, hit: SidebarHit::NewSession });
 
             let chev = PaneRect::new(pad_x + inner_w - chev_w, cur_y, chev_w, cta_h);
             let inner = if is_hover(opts.hover, chev) { hover_bg } else { pal.sidebar_bg };
-            chrome::rounded_outline(rects, chev, pal.border, inner);
+            if st.glossy {
+                let state = if is_hover(opts.hover, chev) { chrome::GlassState::Hover } else { chrome::GlassState::Idle };
+                chrome::glass_button(rects, chev, state, st);
+            } else {
+                chrome::rounded_outline(rects, chev, pal.border, inner);
+            }
             text.push(OverlayTextLine {
                 x: (chev.x + (chev_w - cell_w) * 0.5).round(),
                 y: text_y(cur_y, cta_h),
@@ -477,6 +494,13 @@ impl SidebarLayout {
 
         // Bottom theme selector line pinned at the footer.
         let footer_r = PaneRect::new(pad_x, (ay + ah - row_h - 6.0).round(), inner_w, row_h);
+        if st.bubbles {
+            // Frutiger style hook: a few soft bubbles above the footer.
+            let by = footer_r.y - 14.0;
+            for (dx, dy, d, c) in [(0.70, 0.0, 14.0, st.glow), (0.84, -9.0, 9.0, st.primary_top), (0.93, 2.0, 6.0, st.glow)] {
+                chrome::bubble(rects, footer_r.x + footer_r.width * dx, by + dy, d, c, 0.55);
+            }
+        }
         rects.push(OverlayRect {
             x: footer_r.x,
             y: footer_r.y,

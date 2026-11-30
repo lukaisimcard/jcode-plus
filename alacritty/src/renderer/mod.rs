@@ -320,6 +320,21 @@ impl Renderer {
         size_info: &SizeInfo,
         glyph_cache: &mut GlyphCache,
     ) {
+        self.draw_string_bg_alpha(point, fg, bg, 1.0, string_chars, size_info, glyph_cache);
+    }
+
+    /// [`Self::draw_string`] with a custom cell background alpha (0 skips the background).
+    #[allow(clippy::too_many_arguments)]
+    fn draw_string_bg_alpha(
+        &mut self,
+        point: Point<usize>,
+        fg: Rgb,
+        bg: Rgb,
+        bg_alpha: f32,
+        string_chars: impl Iterator<Item = char>,
+        size_info: &SizeInfo,
+        glyph_cache: &mut GlyphCache,
+    ) {
         let mut col = point.column;
         let cells = string_chars.map(|character| {
             let width = character.width().unwrap_or(1);
@@ -332,7 +347,7 @@ impl Renderer {
                 character,
                 extra: None,
                 flags,
-                bg_alpha: 1.0,
+                bg_alpha,
                 fg,
                 bg,
                 underline: fg,
@@ -354,6 +369,23 @@ impl Renderer {
         window_size_info: &SizeInfo,
         glyph_cache: &mut GlyphCache,
     ) {
+        self.draw_string_at_alpha(x, y, fg, bg, 1.0, text, window_size_info, glyph_cache);
+    }
+
+    /// [`Self::draw_string_at`] with a custom background alpha; `0.0` draws glyphs only, so
+    /// text sits directly on gradients/glass drawn underneath.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_string_at_alpha(
+        &mut self,
+        x: f32,
+        y: f32,
+        fg: Rgb,
+        bg: Rgb,
+        bg_alpha: f32,
+        text: &str,
+        window_size_info: &SizeInfo,
+        glyph_cache: &mut GlyphCache,
+    ) {
         let cell_width = window_size_info.cell_width();
         let cell_height = window_size_info.cell_height();
         let px = x.round();
@@ -367,10 +399,11 @@ impl Renderer {
         self.resize(&line_size);
 
         let max_chars = ((width / cell_width).floor() as usize).max(1);
-        self.draw_string(
+        self.draw_string_bg_alpha(
             Point::new(0, alacritty_terminal::index::Column(0)),
             fg,
             bg,
+            bg_alpha,
             text.chars().take(max_chars),
             &line_size,
             glyph_cache,
@@ -400,7 +433,14 @@ impl Renderer {
         unsafe {
             // Remove padding from viewport.
             self.set_full_viewport(size_info);
-            gl::BlendFuncSeparate(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA, gl::SRC_ALPHA, gl::ONE);
+            // Alpha uses standard "over" compositing so translucent chrome keeps the window
+            // translucent (glass themes); opaque frames are unaffected (result stays 1).
+            gl::BlendFuncSeparate(
+                gl::SRC_ALPHA,
+                gl::ONE_MINUS_SRC_ALPHA,
+                gl::ONE,
+                gl::ONE_MINUS_SRC_ALPHA,
+            );
         }
 
         self.rect_renderer.draw(size_info, metrics, rects);
