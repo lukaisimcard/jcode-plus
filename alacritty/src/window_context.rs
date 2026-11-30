@@ -742,7 +742,13 @@ impl WindowContext {
                 WinitEvent::WindowEvent {
                     event: WindowEvent::MouseWheel { delta, .. }, ..
                 } => {
-                    if self.workspace.handle_mouse_wheel(*delta) {
+                    let ctrl = self.modifiers.state().control_key();
+                    if ctrl && self.workspace.zoom_wheel(*delta) {
+                        self.sync_studio_profile();
+                        self.dirty = true;
+                    } else if ctrl {
+                        // At a zoom bound: still swallow so the terminal does not scroll.
+                    } else if self.workspace.handle_mouse_wheel(*delta) {
                         self.dirty = true;
                     } else {
                         passthrough.push(ev);

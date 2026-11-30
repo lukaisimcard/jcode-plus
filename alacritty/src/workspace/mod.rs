@@ -47,6 +47,7 @@ pub mod tab_bar;
 pub mod tab_drag;
 pub mod theme;
 pub mod threads;
+pub mod zoom;
 
 const DIVIDER_PX: f32 = 4.0;
 const CANVAS_MARGIN_PX: f32 = 4.0;
@@ -943,13 +944,11 @@ impl Workspace {
                 true
             },
             "custom:font_up" => {
-                self.profile.font_size_px = (self.profile.font_size_px + 0.75).clamp(7.0, 26.0);
-                self.profile_dirty = true;
+                self.zoom(1);
                 true
             },
             "custom:font_down" => {
-                self.profile.font_size_px = (self.profile.font_size_px - 0.75).clamp(7.0, 26.0);
-                self.profile_dirty = true;
+                self.zoom(-1);
                 true
             },
             "custom:sidebar" => {
@@ -1422,6 +1421,9 @@ impl Workspace {
             return WorkspaceInputResult::Ignored;
         }
         let mods = modifiers.state();
+        if self.zoom_key(&key.logical_key, &mods).is_some() {
+            return WorkspaceInputResult::Consumed;
+        }
         if let Some(res) = self.tab_menu_key(&key.logical_key) {
             return res;
         }
