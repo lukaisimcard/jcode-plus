@@ -1,10 +1,10 @@
 //! Terminal zoom (pane cell size only, not the chrome) through the shared studio profile, so
 //! every window follows. Chrome size is the separate Settings "UI Scale".
 //!
-//! Ctrl+= / Ctrl++ / numpad + zoom in, Ctrl+- zooms out, Ctrl+0 resets, Ctrl+wheel zooms.
+//! Keys (Ctrl+= / Ctrl++ / numpad +, Ctrl+-, Ctrl+0 by default) live in the keybinds registry
+//! (`zoom_in` / `zoom_out` / `zoom_reset`); Ctrl+wheel zooms.
 
 use winit::event::MouseScrollDelta;
-use winit::keyboard::{Key, ModifiersState};
 
 use super::Workspace;
 use super::theme::StudioProfile;
@@ -22,20 +22,6 @@ pub fn next_size(current: f32, steps: i32) -> f32 {
         current + ZOOM_STEP_PT * steps as f32
     };
     next.clamp(ZOOM_MIN_PT, ZOOM_MAX_PT)
-}
-
-/// Map a key to zoom steps. `None` when the key is not a zoom shortcut.
-pub fn key_steps(key: &Key, mods: &ModifiersState) -> Option<i32> {
-    if !mods.control_key() || mods.alt_key() || mods.super_key() {
-        return None;
-    }
-    let Key::Character(c) = key else { return None };
-    match (c.as_str(), mods.shift_key()) {
-        ("=", false) | ("+", _) => Some(1),
-        ("-", false) => Some(-1),
-        ("0", false) => Some(0),
-        _ => None,
-    }
 }
 
 impl Workspace {
@@ -64,10 +50,6 @@ impl Workspace {
         } else {
             false
         }
-    }
-
-    pub(super) fn zoom_key(&mut self, key: &Key, mods: &ModifiersState) -> Option<bool> {
-        key_steps(key, mods).map(|steps| self.zoom(steps))
     }
 }
 
@@ -108,15 +90,28 @@ mod tests {
 
     #[test]
     fn zoom_keys_need_plain_ctrl() {
+        use crate::workspace::keybinds::{Action, Chord, Keymap, Overrides};
+        use winit::keyboard::{Key, ModifiersState};
+        let km = Keymap::build(&Overrides::new());
+        let steps = |key: &str, mods: ModifiersState| {
+            let chord = Chord::from_key(&Key::Character(key.into()), &mods)?;
+            match km.lookup(&chord)? {
+                Action::ZoomIn => Some(1),
+                Action::ZoomOut => Some(-1),
+                Action::ZoomReset => Some(0),
+                _ => None,
+            }
+        };
         let ctrl = ModifiersState::CONTROL;
-        let k = |s: &str| Key::Character(s.into());
-        assert_eq!(key_steps(&k("="), &ctrl), Some(1));
-        assert_eq!(key_steps(&k("+"), &(ctrl | ModifiersState::SHIFT)), Some(1));
-        assert_eq!(key_steps(&k("-"), &ctrl), Some(-1));
-        assert_eq!(key_steps(&k("0"), &ctrl), Some(0));
+        assert_eq!(steps("=", ctrl), Some(1));
+        assert_eq!(steps("+", ctrl | ModifiersState::SHIFT), Some(1));
+        // Numpad plus arrives as "+" without Shift.
+        assert_eq!(steps("+", ctrl), Some(1));
+        assert_eq!(steps("-", ctrl), Some(-1));
+        assert_eq!(steps("0", ctrl), Some(0));
         // Ctrl+Shift+- is a workspace split shortcut, not zoom.
-        assert_eq!(key_steps(&k("-"), &(ctrl | ModifiersState::SHIFT)), None);
-        assert_eq!(key_steps(&k("="), &ModifiersState::empty()), None);
-        assert_eq!(key_steps(&k("0"), &(ctrl | ModifiersState::ALT)), None);
+        assert_eq!(steps("-", ctrl | ModifiersState::SHIFT), None);
+        assert_eq!(steps("=", ModifiersState::empty()), None);
+        assert_eq!(steps("0", ctrl | ModifiersState::ALT), None);
     }
 }

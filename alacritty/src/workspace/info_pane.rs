@@ -19,6 +19,8 @@ pub enum InfoKind {
     Graphics,
     Customize,
     Diagnostics,
+    /// Keyboard Shortcuts (drawn and driven by `shortcuts_ui`, no table rows).
+    Shortcuts,
 }
 
 impl InfoKind {
@@ -29,6 +31,7 @@ impl InfoKind {
             Self::Graphics => "Images",
             Self::Customize => "Settings",
             Self::Diagnostics => "Diagnostics",
+            Self::Shortcuts => "Keyboard Shortcuts",
         }
     }
 
@@ -38,7 +41,7 @@ impl InfoKind {
             Self::Tasks => Self::Graphics,
             Self::Graphics => Self::Customize,
             Self::Customize => Self::Diagnostics,
-            Self::Diagnostics => Self::Sessions,
+            Self::Diagnostics | Self::Shortcuts => Self::Sessions,
         }
     }
 }
@@ -181,6 +184,10 @@ impl InfoPane {
                 self.sort_col = 0;
                 self.sort_order = SortOrder::Asc;
             },
+            InfoKind::Shortcuts => {
+                self.columns = Vec::new();
+                self.col_widths = Vec::new();
+            },
         }
     }
 
@@ -313,6 +320,7 @@ impl InfoPane {
                     ("ConPTY Wheel Mode", if ctx.alt_scroll_locked { "Scrollback" } else { "App Mouse" }.to_string(), "Toggle whether mouse wheel scrolls jcode vs raw scrollback", "custom:wheel"),
                     ("Icons", p.icons.label().to_string(), "Cycle chrome icons (Emoji / Symbols / Off)", "custom:icons"),
                     ("jcode Emoji", on_off(icons::jcode_emoji()).to_string(), "jcode [display] emoji (backs up config.toml, applies to new threads)", "custom:jcode_emoji"),
+                    ("Keyboard Shortcuts", format!("{} custom", p.keybinds.len()), "View and change shortcuts (Ctrl+/ shows a cheat sheet)", "custom:shortcuts"),
                     ("Save Studio Config", "studio.toml".to_string(), "Persist theme, font, and layout settings to disk", "custom:save"),
                 ];
                 for (setting, value, desc, action) in items {
@@ -344,6 +352,7 @@ impl InfoPane {
                     });
                 }
             },
+            InfoKind::Shortcuts => {},
         }
         self.apply_sort();
     }
@@ -608,6 +617,7 @@ impl InfoPane {
                 "custom:sidebar" | "custom:topbar" | "custom:statusbar" | "custom:headers" => Icon::Views,
                 "custom:icons" => Icon::Skills,
                 "custom:save" => Icon::Save,
+                "custom:shortcuts" => Icon::Shortcuts,
                 _ => return None,
             },
             _ => return None,

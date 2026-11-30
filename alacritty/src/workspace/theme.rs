@@ -618,6 +618,10 @@ pub struct StudioProfile {
     pub last_effort: Option<String>,
     /// Chrome icon style (Settings "Icons"); older configs default to Symbols.
     pub icons: crate::workspace::icons::IconStyle,
+    /// Keyboard shortcut overrides: action id -> chords ("Ctrl+Shift+T"); empty = unbound.
+    /// Actions not listed use their defaults (Settings "Keyboard Shortcuts").
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub keybinds: crate::workspace::keybinds::Overrides,
 }
 
 impl Default for StudioProfile {
@@ -633,21 +637,19 @@ impl Default for StudioProfile {
             sidebar_collapsed: false,
             sidebar_folded: Vec::new(),
             font_size_px: 11.25,
-            opacity: 1.0,
-            last_provider: None,
             terminal_font_pt: None,
             ui_scale: 1.0,
+            opacity: 1.0,
+            last_provider: None,
             last_model: None,
             last_effort: None,
             icons: crate::workspace::icons::IconStyle::Symbols,
+            keybinds: Default::default(),
         }
     }
 }
 
 impl StudioProfile {
-    pub fn file_path() -> Option<PathBuf> {
-        studio_config_dir().map(|dir| dir.join("studio.toml"))
-    }
     /// Selectable UI scale steps (Settings "UI Scale" cycle).
     pub const UI_SCALES: [f32; 6] = [0.8, 0.9, 1.0, 1.1, 1.25, 1.5];
 
@@ -672,6 +674,9 @@ impl StudioProfile {
         Self::UI_SCALES.iter().copied().find(|s| *s > cur + 0.001).unwrap_or(Self::UI_SCALES[0])
     }
 
+    pub fn file_path() -> Option<PathBuf> {
+        studio_config_dir().map(|dir| dir.join("studio.toml"))
+    }
 
     pub fn load_or_default() -> Self {
         let Some(path) = Self::file_path() else {

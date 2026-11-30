@@ -161,14 +161,19 @@ pub enum Shortcut {
     Queue,
 }
 
-/// The single place the stop/queue shortcuts are defined.
+/// Stop/queue shortcut for `key` with the default chords (no user overrides).
+#[cfg(test)]
 pub fn shortcut(key: &Key, mods: ModifiersState) -> Option<Shortcut> {
-    if !(mods.control_key() && mods.shift_key()) || mods.alt_key() || mods.super_key() {
-        return None;
-    }
-    match key {
-        Key::Character(c) if c.eq_ignore_ascii_case("x") => Some(Shortcut::Stop),
-        Key::Character(c) if c.eq_ignore_ascii_case("q") => Some(Shortcut::Queue),
+    use crate::workspace::keybinds::{Chord, Keymap, Overrides};
+    let chord = Chord::from_key(key, &mods)?;
+    shortcut_for(Keymap::build(&Overrides::new()).lookup(&chord))
+}
+
+fn shortcut_for(action: Option<crate::workspace::keybinds::Action>) -> Option<Shortcut> {
+    use crate::workspace::keybinds::Action;
+    match action? {
+        Action::StopResponse => Some(Shortcut::Stop),
+        Action::QueueMessage => Some(Shortcut::Queue),
         _ => None,
     }
 }
@@ -313,7 +318,8 @@ impl Workspace {
     }
 
     fn stopq_key_inner(&mut self, key: &KeyEvent, mods: ModifiersState) -> bool {
-        let sc = shortcut(&key.logical_key, mods);
+        // Rebindable in Settings > Keyboard Shortcuts (registry ids stop_response / queue_message).
+        let sc = shortcut_for(self.keybind_action(key, &mods));
         if let Some(pop) = self.stopq.popover.as_mut() {
             match sc {
                 Some(Shortcut::Queue) => self.stopq.popover = None,

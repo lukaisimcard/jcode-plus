@@ -572,14 +572,6 @@ impl Workspace {
         consumed
     }
 
-    /// Ctrl+Shift+M (model) / Ctrl+Shift+E (effort).
-    pub fn is_picker_shortcut(&self, key: &Key, mods: &ModifiersState) -> bool {
-        mods.control_key()
-            && mods.shift_key()
-            && !mods.alt_key()
-            && matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("m") || c.eq_ignore_ascii_case("e"))
-    }
-
     /// Release hook: swallow the release of a key whose press opened a picker, even when the
     /// modifiers were let go first (kitty keyboard protocol would forward it to jcode).
     pub fn picker_key_release(&mut self, key: &Key) -> bool {
@@ -597,13 +589,18 @@ impl Workspace {
             return false;
         }
         // Picker shortcuts switch menus even while one is open.
-        if self.is_picker_shortcut(key, mods) {
-            if matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("m")) {
+        // (Rebindable: keybinds `model_picker` / `effort_picker`, default Ctrl+Shift+M / E.)
+        use crate::workspace::keybinds::Action;
+        match self.keybind_action_for_key(key, mods) {
+            Some(Action::ModelPicker) => {
                 self.toggle_model_picker();
-            } else {
+                return true;
+            },
+            Some(Action::EffortPicker) => {
                 self.toggle_effort_picker();
-            }
-            return true;
+                return true;
+            },
+            _ => {},
         }
         if self.model_picker.effort.is_open() {
             return match self.model_picker.effort.handle_key(key, mods.control_key() || mods.alt_key()) {

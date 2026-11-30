@@ -479,6 +479,7 @@ impl SidebarLayout {
                     ("Tasks", InfoKind::Tasks, Icon::Tasks),
                     ("Images", InfoKind::Graphics, Icon::Images),
                     ("Settings", InfoKind::Customize, Icon::Settings),
+                    ("Shortcuts", InfoKind::Shortcuts, Icon::Shortcuts),
                 ];
                 for (label, kind, icon) in views {
                     if cur_y + row_h >= limit_y {

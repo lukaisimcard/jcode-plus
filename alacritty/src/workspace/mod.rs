@@ -38,10 +38,12 @@ pub mod dropdown;
 pub mod effort_picker;
 pub mod icons;
 pub mod info_pane;
+pub mod keybinds;
 pub mod layout;
 pub mod model_picker;
 pub mod models;
 pub mod projects;
+pub mod shortcuts_ui;
 pub mod sidebar;
 pub mod sidebar_geom;
 pub mod status_bar;
@@ -105,6 +107,7 @@ impl Pane {
                 InfoKind::Graphics => "[I] ",
                 InfoKind::Customize => "[C] ",
                 InfoKind::Diagnostics => "[D] ",
+                InfoKind::Shortcuts => "[K] ",
             },
         }
     }
@@ -321,11 +324,11 @@ pub struct Workspace {
     pub panes: HashMap<PaneId, Pane>,
     pub profile: StudioProfile,
     pub profile_dirty: bool,
-    pub tab_sort: TabSortMode,
-    pub tab_bar: TabBarLayout,
     /// Chrome (UI scale) cell size in pixels, synced from the display's UI glyph cache.
     /// `(0, 0)` falls back to the terminal cell size (tests, before the first sync).
     pub ui_cell: (f32, f32),
+    pub tab_sort: TabSortMode,
+    pub tab_bar: TabBarLayout,
     pub sidebar: SidebarLayout,
     pub status_bar: StatusBarLayout,
     pub last_dividers: Vec<DividerRect>,
@@ -353,6 +356,10 @@ pub struct Workspace {
     pub tab_drag: tab_drag::TabDragState,
     /// Stop / Queue composer popover and hit zones.
     pub stopq: stop_queue::StopqUi,
+    /// Resolved shortcut map (rebuilt only when `profile.keybinds` changes).
+    pub keymap: keybinds::Keymap,
+    /// Keyboard Shortcuts view + cheat sheet state.
+    pub shortcuts: shortcuts_ui::ShortcutsUi,
 }
 
 impl Workspace {
@@ -393,9 +400,9 @@ impl Workspace {
             panes,
             profile: StudioProfile::load_or_default(),
             profile_dirty: true,
+            ui_cell: (0.0, 0.0),
             tab_sort: TabSortMode::Manual,
             tab_bar: TabBarLayout::default(),
-            ui_cell: (0.0, 0.0),
             sidebar: SidebarLayout::default(),
             status_bar: StatusBarLayout::default(),
             last_dividers: Vec::new(),
@@ -414,6 +421,8 @@ impl Workspace {
             sidebar_ui: Default::default(),
             tab_drag: Default::default(),
             stopq: Default::default(),
+            keymap: Default::default(),
+            shortcuts: Default::default(),
         }
     }
 
@@ -432,9 +441,9 @@ impl Workspace {
             panes: payload.panes,
             profile: payload.profile,
             profile_dirty: true,
+            ui_cell: (0.0, 0.0),
             tab_sort: TabSortMode::Manual,
             tab_bar: TabBarLayout::default(),
-            ui_cell: (0.0, 0.0),
             sidebar: SidebarLayout::default(),
             status_bar: StatusBarLayout::default(),
             last_dividers: Vec::new(),
@@ -453,6 +462,8 @@ impl Workspace {
             sidebar_ui: Default::default(),
             tab_drag: Default::default(),
             stopq: Default::default(),
+            keymap: Default::default(),
+            shortcuts: Default::default(),
         }
     }
 
@@ -1043,6 +1054,11 @@ impl Workspace {
                 self.save_flash_until = Some(Instant::now() + Duration::from_secs(2));
                 true
             },
+            "custom:shortcuts" => {
+                let snap = self.info_snapshot();
+                self.open_or_focus_info_tab(InfoKind::Shortcuts, &snap);
+                true
+            },
             _ => false,
         }
     }
@@ -1160,6 +1176,7 @@ impl Workspace {
         snapshot.profile = self.profile.clone();
         let header_h = self.pane_header_height(ch);
         let rects_copy = self.last_pane_rects.clone();
+        let mut shortcuts_view = None;
 
         for (pane_id, outer) in rects_copy {
             let is_focused = pane_id == focused;
@@ -1295,6 +1312,10 @@ impl Workspace {
             let inner = self.pane_inner_rect(outer, ch);
             if let Some(pane) = self.panes.get_mut(&pane_id) {
                 if let PaneKind::Info(info) = &mut pane.kind {
+                    if info.kind == InfoKind::Shortcuts {
+                        shortcuts_view = Some((inner, is_focused));
+                        continue;
+                    }
                     if info.kind == InfoKind::Customize {
                         info.refresh(&snapshot);
                     } else {
@@ -1312,6 +1333,7 @@ impl Workspace {
                 }
             }
         }
+        self.build_shortcuts_view(shortcuts_view, cw, ch, &pal, &mut overlay);
 
         // Top studio header & workspace tabs.
         if self.tab_bar_visible() {
@@ -1407,6 +1429,7 @@ impl Workspace {
         self.build_model_popup(window_size, &pal, &mut overlay);
         self.build_stopq_overlay(window_size, &pal, &mut overlay);
         self.build_tab_drag_overlay(win_w, win_h, cw, ch, &pal, &mut overlay);
+        self.build_cheat_sheet(win_w, win_h, cw, ch, &pal, &mut overlay);
         overlay
     }
 
@@ -1436,6 +1459,15 @@ impl Workspace {
     }
 }
 
+/// UI cell when known, else the terminal cell of `window_size`.
+fn ui_or_term(ui_cell: (f32, f32), window_size: &SizeInfo) -> (f32, f32) {
+    if ui_cell.0 > 0.0 && ui_cell.1 > 0.0 {
+        ui_cell
+    } else {
+        (window_size.cell_width(), window_size.cell_height())
+    }
+}
+
 fn initial_pane_placeholder(pane: &Pane) -> Pane {
     Pane {
         id: pane.id,
@@ -1448,15 +1480,6 @@ fn initial_pane_placeholder(pane: &Pane) -> Pane {
 
 fn pane_stub(pane: &Pane) -> Pane {
     initial_pane_placeholder(pane)
-}
-
-/// UI cell when known, else the terminal cell of `window_size`.
-fn ui_or_term(ui_cell: (f32, f32), window_size: &SizeInfo) -> (f32, f32) {
-    if ui_cell.0 > 0.0 && ui_cell.1 > 0.0 {
-        ui_cell
-    } else {
-        (window_size.cell_width(), window_size.cell_height())
-    }
 }
 
 pub enum WorkspaceInputResult {
@@ -1492,10 +1515,10 @@ impl Workspace {
             return WorkspaceInputResult::Ignored;
         }
         let mods = modifiers.state();
-        if self.stopq_key(key, mods) {
-            return WorkspaceInputResult::Consumed;
+        if let Some(res) = self.shortcuts_modal_key(key, &mods) {
+            return res;
         }
-        if self.zoom_key(&key.logical_key, &mods).is_some() {
+        if self.stopq_key(key, mods) {
             return WorkspaceInputResult::Consumed;
         }
         if let Some(res) = self.tab_menu_key(&key.logical_key) {
@@ -1507,124 +1530,14 @@ impl Workspace {
         if self.model_picker_key(&key.logical_key, &mods) {
             return WorkspaceInputResult::Consumed;
         }
-        let ctrl_shift = mods.control_key() && mods.shift_key() && !mods.alt_key();
-        let ctrl_alt_shift = mods.control_key() && mods.alt_key() && mods.shift_key();
-        let alt_shift = mods.alt_key() && mods.shift_key() && !mods.control_key();
-
-        if ctrl_alt_shift {
-            let dir = match &key.logical_key {
-                Key::Named(NamedKey::ArrowLeft) => Some(FocusDirection::Left),
-                Key::Named(NamedKey::ArrowRight) => Some(FocusDirection::Right),
-                Key::Named(NamedKey::ArrowUp) => Some(FocusDirection::Up),
-                Key::Named(NamedKey::ArrowDown) => Some(FocusDirection::Down),
-                _ => None,
-            };
-            if let Some(dir) = dir {
-                self.swap_with_direction(dir, window_size);
-                return WorkspaceInputResult::Consumed;
+        // Rebindable jcode+ shortcuts (keybinds registry, user overrides from studio.toml).
+        if let Some(action) = self.keybind_action(key, &mods) {
+            if let Some(res) = self.run_keybind_action(action, window_size, config, window_id, proxy) {
+                return res;
             }
         }
-
-        if alt_shift {
-            match &key.logical_key {
-                Key::Named(NamedKey::ArrowLeft) => {
-                    self.move_active_tab(-1);
-                    return WorkspaceInputResult::Consumed;
-                },
-                Key::Named(NamedKey::ArrowRight) => {
-                    self.move_active_tab(1);
-                    return WorkspaceInputResult::Consumed;
-                },
-                Key::Character(c) if c.eq_ignore_ascii_case("s") => {
-                    self.alt_scroll_locked = !self.alt_scroll_locked;
-                    return WorkspaceInputResult::Consumed;
-                },
-                _ => {},
-            }
-        }
-
-        if ctrl_shift {
-            match &key.logical_key {
-                Key::Character(c) if c.eq_ignore_ascii_case("t") => {
-                    if let Ok(pane) = self.spawn_default_pane(config, *window_size, window_id, proxy) {
-                        self.add_tab(pane);
-                    }
-                    return WorkspaceInputResult::Consumed;
-                },
-                Key::Character(c) if c.eq_ignore_ascii_case("i") => {
-                    let snap = self.info_snapshot();
-                    self.open_or_focus_info_tab(InfoKind::Sessions, &snap);
-                    return WorkspaceInputResult::Consumed;
-                },
-                Key::Character(c) if c.eq_ignore_ascii_case("w") => {
-                    if self.close_active_pane() {
-                        return WorkspaceInputResult::CloseWindow;
-                    }
-                    return WorkspaceInputResult::Consumed;
-                },
-                Key::Character(c) if c == "\\" || c == "|" => {
-                    if let Ok(pane) = self.spawn_default_pane(config, *window_size, window_id, proxy) {
-                        self.split_active_pane(pane, SplitAxis::Horizontal, true);
-                    }
-                    return WorkspaceInputResult::Consumed;
-                },
-                Key::Character(c) if c == "-" || c == "_" => {
-                    if let Ok(pane) = self.spawn_default_pane(config, *window_size, window_id, proxy) {
-                        self.split_active_pane(pane, SplitAxis::Vertical, true);
-                    }
-                    return WorkspaceInputResult::Consumed;
-                },
-                Key::Character(c) if c.eq_ignore_ascii_case("d") => {
-                    if let Some(payload) = self.detach_active() {
-                        return WorkspaceInputResult::Detach(payload);
-                    }
-                    return WorkspaceInputResult::Consumed;
-                },
-                Key::Character(c) if c.eq_ignore_ascii_case("a") => {
-                    return WorkspaceInputResult::AttachWindow;
-                },
-                Key::Character(c) if c.eq_ignore_ascii_case("s") => {
-                    self.cycle_tab_sort();
-                    return WorkspaceInputResult::Consumed;
-                },
-                Key::Character(c) if c.eq_ignore_ascii_case("m") => {
-                    self.toggle_model_picker();
-                    return WorkspaceInputResult::Consumed;
-                },
-                Key::Character(c) if c.eq_ignore_ascii_case("e") => {
-                    self.toggle_effort_picker();
-                    return WorkspaceInputResult::Consumed;
-                },
-                Key::Character(c) if c.eq_ignore_ascii_case("b") => {
-                    self.profile.show_sidebar = !self.profile.show_sidebar;
-                    return WorkspaceInputResult::Consumed;
-                },
-                Key::Named(NamedKey::ArrowLeft) => {
-                    if self.active_tab().root.leaf_count() > 1 {
-                        self.focus_direction(FocusDirection::Left, window_size);
-                    } else {
-                        self.cycle_tab(-1);
-                    }
-                    return WorkspaceInputResult::Consumed;
-                },
-                Key::Named(NamedKey::ArrowRight) => {
-                    if self.active_tab().root.leaf_count() > 1 {
-                        self.focus_direction(FocusDirection::Right, window_size);
-                    } else {
-                        self.cycle_tab(1);
-                    }
-                    return WorkspaceInputResult::Consumed;
-                },
-                Key::Named(NamedKey::ArrowUp) => {
-                    self.focus_direction(FocusDirection::Up, window_size);
-                    return WorkspaceInputResult::Consumed;
-                },
-                Key::Named(NamedKey::ArrowDown) => {
-                    self.focus_direction(FocusDirection::Down, window_size);
-                    return WorkspaceInputResult::Consumed;
-                },
-                _ => {},
-            }
+        if let Some(res) = self.shortcuts_view_key(key, &mods) {
+            return res;
         }
 
         // InfoPane / Customize keyboard controls when an info pane is focused.
@@ -1754,6 +1667,9 @@ impl Workspace {
         }
         if state != ElementState::Pressed || button != MouseButton::Left {
             return WorkspaceInputResult::Ignored;
+        }
+        if self.shortcuts_press(px, py) {
+            return WorkspaceInputResult::Consumed;
         }
         if self.model_picker_click(px, py) {
             return WorkspaceInputResult::Consumed;
@@ -1937,6 +1853,10 @@ impl Workspace {
             if let Some(pane) = self.panes.get_mut(&pane_id) {
                 if let PaneKind::Info(info) = &mut pane.kind {
                     is_info = true;
+                    if info.kind == InfoKind::Shortcuts {
+                        self.shortcuts_click(px, py);
+                        return WorkspaceInputResult::Consumed;
+                    }
                     info_action = info.handle_click(px, py, inner_rect, cw, ch);
                 }
             }
@@ -2030,6 +1950,9 @@ impl Workspace {
         if self.model_picker_scroll(delta) {
             return true;
         }
+        if self.shortcuts_wheel(delta) {
+            return true;
+        }
         let active_id = self.active_pane_id();
         let Some(pane) = self.panes.get_mut(&active_id) else { return false };
         let PaneKind::Info(info) = &mut pane.kind else { return false };
@@ -2062,24 +1985,6 @@ mod tests {
         let mut p = Pane::new_info(kind, &ctx);
         p.title = title.to_string();
         p
-    }
-
-    #[test]
-    fn tabs_sort_and_detach_preserve_state() {
-        let p1 = test_info_pane("Zebra", InfoKind::Diagnostics);
-        let mut ws = Workspace::from_initial_pane(p1);
-        ws.add_tab(test_info_pane("Alpha", InfoKind::Sessions));
-        assert_eq!(ws.tabs.len(), 2);
-
-        ws.cycle_tab_sort(); // TitleAsc
-        assert_eq!(ws.tabs[0].title, "Alpha");
-        assert_eq!(ws.tabs[1].title, "Zebra");
-
-        ws.select_tab(0);
-        let detached = ws.detach_active().expect("detaches active tab when >1 tabs");
-        assert_eq!(detached.title, "Alpha");
-        assert_eq!(ws.tabs.len(), 1);
-        assert_eq!(ws.tabs[0].title, "Zebra");
     }
 
     #[test]
@@ -2116,6 +2021,24 @@ mod tests {
         let zoomed = SizeInfo::new(1200.0, 800.0, 20.0, 40.0, 0.0, 0.0, false);
         let b = Workspace::initial_pane_size(&zoomed, (8.0, 16.0), &profile);
         assert!(b.columns() < a.columns() && b.screen_lines() < a.screen_lines());
+    }
+
+    #[test]
+    fn tabs_sort_and_detach_preserve_state() {
+        let p1 = test_info_pane("Zebra", InfoKind::Diagnostics);
+        let mut ws = Workspace::from_initial_pane(p1);
+        ws.add_tab(test_info_pane("Alpha", InfoKind::Sessions));
+        assert_eq!(ws.tabs.len(), 2);
+
+        ws.cycle_tab_sort(); // TitleAsc
+        assert_eq!(ws.tabs[0].title, "Alpha");
+        assert_eq!(ws.tabs[1].title, "Zebra");
+
+        ws.select_tab(0);
+        let detached = ws.detach_active().expect("detaches active tab when >1 tabs");
+        assert_eq!(detached.title, "Alpha");
+        assert_eq!(ws.tabs.len(), 1);
+        assert_eq!(ws.tabs[0].title, "Zebra");
     }
 
     #[test]

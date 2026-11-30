@@ -224,6 +224,7 @@ pub fn info_icon(kind: crate::workspace::info_pane::InfoKind) -> Icon {
         InfoKind::Graphics => Icon::Images,
         InfoKind::Customize => Icon::Settings,
         InfoKind::Diagnostics => Icon::Diagnostics,
+        InfoKind::Shortcuts => Icon::Shortcuts,
     }
 }
 
