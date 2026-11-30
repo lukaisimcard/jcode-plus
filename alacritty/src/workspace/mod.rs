@@ -186,6 +186,9 @@ impl Pane {
         term.set_cell_pixel_size(size_info.cell_width() as u16, size_info.cell_height() as u16);
         let terminal = Arc::new(FairMutex::new(term));
 
+        if let Some(shell) = pty_config.shell.as_ref() {
+            crate::config::jcode::ensure_jcode_server(shell.program());
+        }
         let pty = tty::new(&pty_config, size_info.into(), window_id.into())?;
         #[cfg(not(windows))]
         let master_fd = {

@@ -155,7 +155,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build-release.ps1 -Toolchain ms
 powershell -ExecutionPolicy Bypass -File scripts\build-release.ps1 -Toolchain gnu -Out dist
 
 # Release artifacts: portable zip + installer (needs Inno Setup 6 for the installer)
-powershell -ExecutionPolicy Bypass -File scripts\package.ps1 -Version 1.0.2
+powershell -ExecutionPolicy Bypass -File scripts\package.ps1 -Version 1.0.3
 
 # Tests
 cargo test -p alacritty --bin jcode-plus

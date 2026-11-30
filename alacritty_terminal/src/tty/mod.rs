@@ -58,6 +58,11 @@ impl Shell {
         self
     }
 
+    /// Program this shell runs.
+    pub fn program(&self) -> &str {
+        &self.program
+    }
+
     pub fn new(program: String, args: Vec<String>) -> Self {
         Self { program, args }
     }

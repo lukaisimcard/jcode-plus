@@ -93,6 +93,111 @@ pub fn child_env(window_id: u32) -> Vec<(String, String)> {
     ]
 }
 
+/// Whether `program` is jcode itself (any path, with or without `.exe`).
+pub fn is_jcode_program(program: &str) -> bool {
+    Path::new(program).file_stem().is_some_and(|stem| stem.eq_ignore_ascii_case(JCODE_PROGRAM))
+}
+
+/// Background `jcode server start` kicked off at launch, joined by the first jcode pane.
+#[cfg(windows)]
+static SERVER_PREWARM: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> =
+    std::sync::Mutex::new(None);
+
+/// When jcode's server was last confirmed running (skips the check for panes opened in a burst).
+#[cfg(windows)]
+static SERVER_CHECKED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// Start jcode's shared server in the background at launch, so the first pane rarely waits.
+pub fn prewarm_jcode_server(program: &str) {
+    #[cfg(windows)]
+    if is_jcode_program(program) {
+        let program = program.to_owned();
+        let handle = std::thread::Builder::new()
+            .name("jcode server start".into())
+            .spawn(move || start_jcode_server(&program))
+            .ok();
+        *SERVER_PREWARM.lock().unwrap_or_else(|e| e.into_inner()) = handle;
+    }
+    #[cfg(not(windows))]
+    let _ = program;
+}
+
+/// Windows: make sure jcode's shared server runs on a hidden console of its own before a pane
+/// starts jcode.
+///
+/// The first jcode TUI that finds no server starts one, and jcode builds before the fix let the
+/// server inherit that pane's console. Every tool command the agent runs (cmd, PowerShell, git,
+/// ...) then shares the pane's ConPTY: their terminal queries are answered into the jcode prompt
+/// (text like `[40;5R` or `]11;rgb:...` appears in it, or a stray Esc stops a turn) and their
+/// console reads swallow the TUI's own input. Starting the server here with `jcode server start`
+/// on a hidden console keeps all of that off the panes, whatever jcode version is installed.
+pub fn ensure_jcode_server(program: &str) {
+    #[cfg(windows)]
+    if is_jcode_program(program) {
+        use std::time::{Duration, Instant};
+        let prewarm = SERVER_PREWARM.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(handle) = prewarm {
+            let _ = handle.join();
+            *SERVER_CHECKED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+            return;
+        }
+        let recent = SERVER_CHECKED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(10));
+        if !recent {
+            start_jcode_server(program);
+            *SERVER_CHECKED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = program;
+}
+
+/// Run `jcode server start` (a no-op when the server is up) on a hidden console and wait for it.
+#[cfg(windows)]
+fn start_jcode_server(program: &str) {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let started = Instant::now();
+    let mut cmd = Command::new(program);
+    cmd.args(["server", "start", "--no-update", "--quiet"])
+        .envs(child_env(0).into_iter().filter(|(key, _)| key != "KITTY_WINDOW_ID"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(err) => {
+            log::warn!("jcode server start: {err}");
+            return;
+        },
+    };
+    let deadline = started + Duration::from_secs(15);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                log::info!("jcode server start: {status} after {:?}", started.elapsed());
+                return;
+            },
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
+            Ok(None) => {
+                log::warn!("jcode server start still running after 15s, not waiting");
+                return;
+            },
+            Err(err) => {
+                log::warn!("jcode server start: {err}");
+                return;
+            },
+        }
+    }
+}
+
 /// Default program when no shell is configured: local `jcode` inside `jcode+` first,
 /// then `PATH`, otherwise the OS shell.
 pub fn default_program() -> Option<Program> {
@@ -203,6 +308,16 @@ mod tests {
         let found = find_in_path("jcode", &path, Some(OsStr::new(".COM;.EXE"))).unwrap();
         assert_eq!(found.file_name().unwrap().to_ascii_lowercase(), OsStr::new(name));
         assert!(find_in_path("missing-program", &path, None).is_none());
+    }
+
+    #[test]
+    fn recognizes_jcode_program() {
+        assert!(is_jcode_program("jcode"));
+        #[cfg(windows)]
+        assert!(is_jcode_program(r"C:\Users\me\AppData\Local\jcode\bin\jcode.exe"));
+        assert!(is_jcode_program("/usr/local/bin/jcode"));
+        assert!(!is_jcode_program("pwsh.exe"));
+        assert!(!is_jcode_program("jcode-plus.exe"));
     }
 
     #[test]

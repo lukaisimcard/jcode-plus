@@ -177,6 +177,11 @@ fn alacritty(mut options: Options) -> Result<(), Box<dyn Error>> {
         unsafe { env::set_var(key, value) };
     }
 
+    // Start jcode's shared server off any pane's console while the window comes up.
+    if let Some(program) = config.launch_program() {
+        config::jcode::prewarm_jcode_server(program.program());
+    }
+
     // Switch to home directory.
     #[cfg(target_os = "macos")]
     env::set_current_dir(home::home_dir().unwrap()).unwrap();
