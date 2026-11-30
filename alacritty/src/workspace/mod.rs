@@ -317,6 +317,9 @@ pub struct Workspace {
     pub profile_dirty: bool,
     pub tab_sort: TabSortMode,
     pub tab_bar: TabBarLayout,
+    /// Chrome (UI scale) cell size in pixels, synced from the display's UI glyph cache.
+    /// `(0, 0)` falls back to the terminal cell size (tests, before the first sync).
+    pub ui_cell: (f32, f32),
     pub sidebar: SidebarLayout,
     pub status_bar: StatusBarLayout,
     pub last_dividers: Vec<DividerRect>,
@@ -384,6 +387,7 @@ impl Workspace {
             profile_dirty: true,
             tab_sort: TabSortMode::Manual,
             tab_bar: TabBarLayout::default(),
+            ui_cell: (0.0, 0.0),
             sidebar: SidebarLayout::default(),
             status_bar: StatusBarLayout::default(),
             last_dividers: Vec::new(),
@@ -421,6 +425,7 @@ impl Workspace {
             profile_dirty: true,
             tab_sort: TabSortMode::Manual,
             tab_bar: TabBarLayout::default(),
+            ui_cell: (0.0, 0.0),
             sidebar: SidebarLayout::default(),
             status_bar: StatusBarLayout::default(),
             last_dividers: Vec::new(),
@@ -569,12 +574,23 @@ impl Workspace {
         }
     }
 
-    pub fn initial_pane_size(window_size: &SizeInfo, profile: &StudioProfile) -> SizeInfo {
+    /// Chrome cell size: the UI glyph cache metrics, or the terminal cell before the first sync.
+    pub fn ui_metrics(&self, window_size: &SizeInfo) -> (f32, f32) {
+        ui_or_term(self.ui_cell, window_size)
+    }
+
+    /// First pane size: chrome sized from `ui_cell`, the grid from the terminal cell.
+    pub fn initial_pane_size(
+        window_size: &SizeInfo,
+        ui_cell: (f32, f32),
+        profile: &StudioProfile,
+    ) -> SizeInfo {
         let cw = window_size.cell_width();
         let ch = window_size.cell_height();
-        let top = if profile.show_top_bar { TabBarLayout::height_for_cell(ch) } else { 0.0 };
+        let (_, ui_ch) = ui_or_term(ui_cell, window_size);
+        let top = if profile.show_top_bar { TabBarLayout::height_for_cell(ui_ch) } else { 0.0 };
         let bottom =
-            if profile.show_status_bar { StatusBarLayout::height_for_cell(ch) } else { 0.0 };
+            if profile.show_status_bar { StatusBarLayout::height_for_cell(ui_ch) } else { 0.0 };
         let sidebar_w = sidebar_geom::target_width(profile, window_size.width());
         let stock_single = !profile.show_top_bar
             && !profile.show_sidebar
@@ -586,7 +602,8 @@ impl Workspace {
         let margin = CANVAS_MARGIN_PX;
         let outer_w = (window_size.width() - sidebar_w - 2.0 * margin).round().max(cw * 4.0);
         let outer_h = (window_size.height() - top - bottom - 2.0 * margin).round().max(ch * 2.0);
-        let header_h = if profile.show_pane_headers { (ch + 6.0).round().max(20.0) } else { 0.0 };
+        let header_h =
+            if profile.show_pane_headers { (ui_ch + 6.0).round().max(20.0) } else { 0.0 };
         let border = 1.0;
         let pad_x = 6.0;
         let pad_y = 4.0;
@@ -603,7 +620,9 @@ impl Workspace {
         if self.is_stock_single_terminal() {
             return outer;
         }
-        let header_h = self.pane_header_height(cell_h);
+        // Pane headers are chrome (UI scale); `cell_h` (terminal) bounds the content height.
+        let ui_ch = if self.ui_cell.1 > 0.0 { self.ui_cell.1 } else { cell_h };
+        let header_h = self.pane_header_height(ui_ch);
         let border = 1.0;
         let pad_x = 6.0;
         let pad_y = 4.0;
@@ -615,7 +634,7 @@ impl Workspace {
     }
 
     pub(crate) fn sidebar_rect(&self, window_size: &SizeInfo) -> PaneRect {
-        let ch = window_size.cell_height();
+        let (_, ch) = self.ui_metrics(window_size);
         let top = if self.tab_bar_visible() { TabBarLayout::height_for_cell(ch) } else { 0.0 };
         let bottom =
             if self.profile.show_status_bar { StatusBarLayout::height_for_cell(ch) } else { 0.0 };
@@ -624,7 +643,7 @@ impl Workspace {
     }
 
     pub fn content_bounds(&self, window_size: &SizeInfo) -> PaneRect {
-        let ch = window_size.cell_height();
+        let (_, ch) = self.ui_metrics(window_size);
         let top = if self.tab_bar_visible() { TabBarLayout::height_for_cell(ch) } else { 0.0 };
         let bottom =
             if self.profile.show_status_bar { StatusBarLayout::height_for_cell(ch) } else { 0.0 };
@@ -953,6 +972,15 @@ impl Workspace {
             },
             "custom:sidebar" => {
                 self.profile.show_sidebar = !self.profile.show_sidebar;
+            "custom:font_reset" => {
+                self.zoom(0);
+                true
+            },
+            "custom:ui_scale" => {
+                self.profile.ui_scale = self.profile.next_ui_scale();
+                self.profile_dirty = true;
+                true
+            },
                 true
             },
             "custom:topbar" => {
@@ -1005,8 +1033,8 @@ impl Workspace {
         let pal = self.profile.palette();
         overlay.transparent_text = pal.style.glossy;
         overlay.text_shadow = pal.style.text_shadow.then_some(pal.style.text_shadow_color);
-        let cw = window_size.cell_width();
-        let ch = window_size.cell_height();
+        // Chrome is laid out on the UI scale cell, independent of the terminal zoom.
+        let (cw, ch) = self.ui_metrics(window_size);
         let sidebar_rect = self.sidebar_rect(window_size);
         let bounds = self.content_bounds(window_size);
 
@@ -1396,6 +1424,15 @@ pub enum WorkspaceInputResult {
     CloseWindow,
     /// Move a whole tab to another / a new window (executed by the event `Processor`).
     /// `grab` is the cursor offset inside the dragged chip, used to place a new window.
+/// UI cell when known, else the terminal cell of `window_size`.
+fn ui_or_term(ui_cell: (f32, f32), window_size: &SizeInfo) -> (f32, f32) {
+    if ui_cell.0 > 0.0 && ui_cell.1 > 0.0 {
+        ui_cell
+    } else {
+        (window_size.cell_width(), window_size.cell_height())
+    }
+}
+
     MoveTab { tab_id: TabId, target: tab_drag::TabMoveTarget, grab: (f32, f32) },
     /// Pull every tab of every other jcode+ window into this one.
     MergeAllWindows,
@@ -1848,8 +1885,7 @@ impl Workspace {
         }
 
         // 6. Click inside a pane: focus it, and if InfoPane handle sort/select/customize clicks.
-        let cw = window_size.cell_width();
-        let ch = window_size.cell_height();
+        let (cw, ch) = self.ui_metrics(window_size);
         let hit_pane = self.last_pane_rects.iter().find(|(_, r)| r.contains(px, py)).copied();
         if let Some((pane_id, outer_rect)) = hit_pane {
             let changed_focus = self.active_pane_id() != pane_id;
@@ -1930,7 +1966,7 @@ impl Workspace {
 
     /// Whether a window pixel lies on studio chrome (top bar, status bar, sidebar).
     fn point_in_chrome(&self, px: f32, py: f32, window_size: &SizeInfo) -> bool {
-        let ch = window_size.cell_height();
+        let (_, ch) = self.ui_metrics(window_size);
         (self.tab_bar_visible() && py < TabBarLayout::height_for_cell(ch))
             || (self.profile.show_status_bar
                 && py >= window_size.height() - StatusBarLayout::height_for_cell(ch))
@@ -2007,6 +2043,42 @@ mod tests {
     fn split_pane_detach_leaves_sibling_tab_intact() {
         let p1 = test_info_pane("One", InfoKind::Diagnostics);
         let p2 = test_info_pane("Two", InfoKind::Graphics);
+    #[test]
+    fn chrome_layout_follows_ui_cell_not_terminal_cell() {
+        let mut ws = Workspace::from_initial_pane(test_info_pane("a", InfoKind::Diagnostics));
+        ws.profile = StudioProfile::default();
+        // Terminal zoomed way in (20x40 cells), UI cell 8x16.
+        let win = SizeInfo::new(1200.0, 800.0, 20.0, 40.0, 0.0, 0.0, false);
+        ws.ui_cell = (8.0, 16.0);
+        let ui_top = TabBarLayout::height_for_cell(16.0);
+        let ui_bottom = StatusBarLayout::height_for_cell(16.0);
+        let bounds = ws.content_bounds(&win);
+        assert_eq!(bounds.y, (ui_top + CANVAS_MARGIN_PX).round());
+        assert_eq!(bounds.height, (800.0 - ui_top - ui_bottom - 2.0 * CANVAS_MARGIN_PX).round());
+        assert!(ws.point_in_chrome(600.0, ui_top - 1.0, &win));
+        assert!(!ws.point_in_chrome(600.0, ui_top + 20.0, &win));
+
+        // UI scale changes chrome, terminal cell stays: pane grid shrinks only via the bounds.
+        ws.ui_cell = (10.0, 20.0);
+        let bigger = ws.content_bounds(&win);
+        assert!(bigger.y > bounds.y && bigger.height < bounds.height);
+
+        // Before the first sync the terminal cell is the fallback.
+        ws.ui_cell = (0.0, 0.0);
+        assert_eq!(ws.ui_metrics(&win), (20.0, 40.0));
+    }
+
+    #[test]
+    fn initial_pane_grid_uses_terminal_cell() {
+        let profile = StudioProfile::default();
+        let win = SizeInfo::new(1200.0, 800.0, 10.0, 20.0, 0.0, 0.0, false);
+        let a = Workspace::initial_pane_size(&win, (8.0, 16.0), &profile);
+        assert_eq!(a.cell_width(), 10.0);
+        let zoomed = SizeInfo::new(1200.0, 800.0, 20.0, 40.0, 0.0, 0.0, false);
+        let b = Workspace::initial_pane_size(&zoomed, (8.0, 16.0), &profile);
+        assert!(b.columns() < a.columns() && b.screen_lines() < a.screen_lines());
+    }
+
         let mut ws = Workspace::from_initial_pane(p1);
         ws.split_active_pane(p2, SplitAxis::Horizontal, true);
         assert_eq!(ws.tabs[0].root.leaf_count(), 2);

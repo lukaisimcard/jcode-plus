@@ -123,7 +123,7 @@ impl WindowContext {
         let gl_context =
             renderer::platform::create_gl_context(&gl_display, &gl_config, raw_window_handle)?;
 
-        let display = Display::new(window, gl_context, &config, false)?;
+        let display = Display::new(window, gl_context, &config, profile.ui_font_pt(), false)?;
 
         Self::new(display, config, options, proxy)
     }
@@ -168,7 +168,7 @@ impl WindowContext {
         let gl_context =
             renderer::platform::create_gl_context(&gl_display, gl_config, Some(raw_window_handle))?;
 
-        let display = Display::new(window, gl_context, &config, tabbed)?;
+        let display = Display::new(window, gl_context, &config, profile.ui_font_pt(), tabbed)?;
 
         let mut window_context = Self::new(display, config, options, proxy)?;
         window_context.window_config = config_overrides;
@@ -225,10 +225,12 @@ impl WindowContext {
         let gl_context =
             renderer::platform::create_gl_context(&gl_display, gl_config, Some(raw_window_handle))?;
 
-        let display = Display::new(window, gl_context, &config, false)?;
+        let ui_pt = payload.profile.ui_font_pt();
+        let display = Display::new(window, gl_context, &config, ui_pt, false)?;
         let win_id = display.window.id();
 
-        let workspace = Workspace::from_detached(payload);
+        let mut workspace = Workspace::from_detached(payload);
+        workspace.ui_cell = display.ui_cell();
         workspace.retarget_window(win_id);
         let shared_profile = workspace.profile.clone();
 
@@ -275,7 +277,8 @@ impl WindowContext {
         let preserve_title = options.window_identity.title.is_some();
 
         let profile = crate::workspace::theme::StudioProfile::load_or_default();
-        let initial_pane_size = Workspace::initial_pane_size(&display.size_info, &profile);
+        let initial_pane_size =
+            Workspace::initial_pane_size(&display.size_info, display.ui_cell(), &profile);
 
         info!(
             "PTY dimensions: {:?} x {:?}",
@@ -299,7 +302,8 @@ impl WindowContext {
             &spawn,
             None,
         )?;
-        let workspace = Workspace::from_initial_pane(initial_pane);
+        let mut workspace = Workspace::from_initial_pane(initial_pane);
+        workspace.ui_cell = display.ui_cell();
         let shared_profile = workspace.profile.clone();
 
         let fallback_proxy = EventProxy::new(proxy, win_id);
@@ -505,11 +509,21 @@ impl WindowContext {
         self.workspace.profile.apply_to_ui_config(&mut next_cfg);
         let pal = self.workspace.profile.palette();
         self.update_config(Rc::new(next_cfg));
+        self.sync_ui_font();
         self.display.window.set_theme(Some(if pal.is_light {
             WinitTheme::Light
         } else {
             WinitTheme::Dark
         }));
+    }
+
+    /// Apply the profile's UI scale to the chrome glyph cache and workspace layout metrics.
+    fn sync_ui_font(&mut self) {
+        self.display.set_ui_font_pt(self.workspace.profile.ui_font_pt(), &self.config);
+        if self.workspace.ui_cell != self.display.ui_cell() {
+            self.workspace.ui_cell = self.display.ui_cell();
+            self.dirty = true;
+        }
     }
 
     /// Profile to broadcast when input handling changed this window's live profile.
@@ -895,6 +909,9 @@ impl WindowContext {
             let ch = self.display.size_info.cell_height() as u16;
             terminal.set_cell_pixel_size(cw, ch);
             drop(terminal);
+            // DPI changes re-scale the chrome font too (no-op when the pixel size is unchanged).
+            self.display.rescale_ui_font(&self.config);
+            self.workspace.ui_cell = self.display.ui_cell();
             self.workspace.set_cell_pixel_size_all(cw, ch);
             self.workspace.compute_layout_and_resize_ptys(&self.display.size_info);
             self.dirty = true;

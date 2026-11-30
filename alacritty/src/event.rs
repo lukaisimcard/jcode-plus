@@ -257,7 +257,8 @@ impl Processor {
             let (ix, iy) = win.display.window.inner_position()?;
             let (lx, ly) = ((sx - ix) as f32, (sy - iy) as f32);
             let size = &win.display.size_info;
-            let bar_h = crate::workspace::tab_bar::TabBarLayout::height_for_cell(size.cell_height());
+            let (_, ui_ch) = win.workspace.ui_metrics(size);
+            let bar_h = crate::workspace::tab_bar::TabBarLayout::height_for_cell(ui_ch);
             let inside = lx >= 0.0 && lx < size.width() && ly >= -4.0 && ly < bar_h + SLACK;
             inside.then(|| (*id, win.workspace.tab_bar.drop_index_at(lx, None)))
         })

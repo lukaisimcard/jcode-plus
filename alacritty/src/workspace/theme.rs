@@ -599,7 +599,13 @@ pub struct StudioProfile {
     /// Folded sidebar section keys (`projects`, `threads`, `recent`, `views`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sidebar_folded: Vec<String>,
+    /// UI (chrome) base font size in points; the chrome draws at this times `ui_scale`.
     pub font_size_px: f32,
+    /// Terminal pane font size (Ctrl +/- zoom). `None` follows `font_size_px` (old configs).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal_font_pt: Option<f32>,
+    /// Chrome scale (tab bar, sidebar, status bar, dropdowns, info panes), not terminal cells.
+    pub ui_scale: f32,
     pub opacity: f32,
     /// Provider id last picked in the model dropdown (`jcode -p`).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -627,6 +633,8 @@ impl Default for StudioProfile {
             font_size_px: 11.25,
             opacity: 1.0,
             last_provider: None,
+            terminal_font_pt: None,
+            ui_scale: 1.0,
             last_model: None,
             last_effort: None,
         }
@@ -637,6 +645,30 @@ impl StudioProfile {
     pub fn file_path() -> Option<PathBuf> {
         studio_config_dir().map(|dir| dir.join("studio.toml"))
     }
+    /// Selectable UI scale steps (Settings "UI Scale" cycle).
+    pub const UI_SCALES: [f32; 6] = [0.8, 0.9, 1.0, 1.1, 1.25, 1.5];
+
+    /// Terminal pane font size in points.
+    pub fn terminal_pt(&self) -> f32 {
+        self.terminal_font_pt.unwrap_or(self.font_size_px).clamp(6.0, 32.0)
+    }
+
+    /// Clamped UI scale (hand-edited studio.toml values stay sane).
+    pub fn ui_scale(&self) -> f32 {
+        if self.ui_scale.is_finite() { self.ui_scale.clamp(0.5, 2.0) } else { 1.0 }
+    }
+
+    /// Chrome font size in points.
+    pub fn ui_font_pt(&self) -> f32 {
+        (self.font_size_px.clamp(7.0, 28.0) * self.ui_scale()).clamp(5.0, 42.0)
+    }
+
+    /// Next UI scale step after the current one (wraps).
+    pub fn next_ui_scale(&self) -> f32 {
+        let cur = self.ui_scale();
+        Self::UI_SCALES.iter().copied().find(|s| *s > cur + 0.001).unwrap_or(Self::UI_SCALES[0])
+    }
+
 
     pub fn load_or_default() -> Self {
         let Some(path) = Self::file_path() else {
@@ -681,7 +713,7 @@ impl StudioProfile {
         config.window.opacity = Percentage::new(self.effective_opacity());
         config.window.blur = pal.style.window_blur;
         Self::apply_style_colors(&pal, config);
-        config.font = config.font.clone().with_size(crossfont::Size::new(self.font_size_px.clamp(7.0, 28.0)));
+        config.font = config.font.clone().with_size(crossfont::Size::new(self.terminal_pt()));
     }
 
     /// Window background opacity: the profile value, or the theme's glass level when the
@@ -779,6 +811,44 @@ mod tests {
     #[test]
     fn aero_is_neutral_dark_graphite() {
         let p = StudioThemeId::Aero.palette();
+    #[test]
+    fn old_studio_toml_loads_with_terminal_and_ui_defaults() {
+        // A pre-split config: only font_size_px, no terminal_font_pt / ui_scale.
+        let old = "theme = \"T3Code\"\nfont_size_px = 14.25\nopacity = 1.0\n";
+        let p: StudioProfile = toml::from_str(old).unwrap();
+        assert_eq!(p.terminal_font_pt, None);
+        assert_eq!(p.terminal_pt(), 14.25, "terminal follows the old font size");
+        assert_eq!(p.ui_scale, 1.0);
+        assert_eq!(p.ui_font_pt(), 14.25);
+        // Round trip keeps the split values.
+        let split = StudioProfile { terminal_font_pt: Some(18.0), ui_scale: 1.25, ..p };
+        let back: StudioProfile = toml::from_str(&toml::to_string_pretty(&split).unwrap()).unwrap();
+        assert_eq!(back.terminal_pt(), 18.0);
+        assert_eq!(back.ui_scale(), 1.25);
+        assert_eq!(back.ui_font_pt(), 14.25 * 1.25);
+        let mut cfg = UiConfig::default();
+        back.apply_to_ui_config(&mut cfg);
+        assert_eq!(cfg.font.size().as_pt(), 18.0, "config font is the terminal size");
+    }
+
+    #[test]
+    fn ui_scale_clamps_and_cycles() {
+        let mut p = StudioProfile::default();
+        for bad in [0.0, -3.0, 9.0, f32::NAN, f32::INFINITY] {
+            p.ui_scale = bad;
+            assert!((0.5..=2.0).contains(&p.ui_scale()), "{bad}");
+        }
+        p.ui_scale = 1.0;
+        let mut seen = vec![];
+        for _ in 0..StudioProfile::UI_SCALES.len() {
+            p.ui_scale = p.next_ui_scale();
+            seen.push(p.ui_scale);
+        }
+        assert_eq!(seen, [1.1, 1.25, 1.5, 0.8, 0.9, 1.0]);
+        p.terminal_font_pt = Some(100.0);
+        assert_eq!(p.terminal_pt(), 32.0);
+    }
+
         let chroma = |c: Rgb| c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b);
         for c in [p.window_bg, p.sidebar_bg, p.topbar_bg, p.statusbar_bg, p.pane_bg, p.border, p.text_primary] {
             assert!(chroma(c) <= 4, "{c:?} is tinted");

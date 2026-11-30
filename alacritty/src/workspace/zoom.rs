@@ -1,4 +1,5 @@
-//! Zoom (terminal + chrome text size) through the shared studio profile, so every window follows.
+//! Terminal zoom (pane cell size only, not the chrome) through the shared studio profile, so
+//! every window follows. Chrome size is the separate Settings "UI Scale".
 //!
 //! Ctrl+= / Ctrl++ / numpad + zoom in, Ctrl+- zooms out, Ctrl+0 resets, Ctrl+wheel zooms.
 
@@ -13,7 +14,7 @@ pub const ZOOM_STEP_PT: f32 = 0.75;
 pub const ZOOM_MIN_PT: f32 = 6.0;
 pub const ZOOM_MAX_PT: f32 = 32.0;
 
-/// Next font size for `steps` (> 0 in, < 0 out, 0 reset).
+/// Next terminal font size for `steps` (> 0 in, < 0 out, 0 reset to the default).
 pub fn next_size(current: f32, steps: i32) -> f32 {
     let next = if steps == 0 {
         StudioProfile::default().font_size_px
@@ -38,13 +39,14 @@ pub fn key_steps(key: &Key, mods: &ModifiersState) -> Option<i32> {
 }
 
 impl Workspace {
-    /// Apply zoom. Returns true when the size changed.
+    /// Apply terminal zoom. Returns true when the size changed.
     pub fn zoom(&mut self, steps: i32) -> bool {
-        let next = next_size(self.profile.font_size_px, steps);
-        if (next - self.profile.font_size_px).abs() < f32::EPSILON {
+        let cur = self.profile.terminal_pt();
+        let next = next_size(cur, steps);
+        if (next - cur).abs() < f32::EPSILON {
             return false;
         }
-        self.profile.font_size_px = next;
+        self.profile.terminal_font_pt = Some(next);
         self.profile_dirty = true;
         true
     }
@@ -80,6 +82,28 @@ mod tests {
         assert_eq!(next_size(ZOOM_MAX_PT, 1), ZOOM_MAX_PT);
         assert_eq!(next_size(ZOOM_MIN_PT, -1), ZOOM_MIN_PT);
         assert_eq!(next_size(20.0, 0), StudioProfile::default().font_size_px);
+    }
+
+    #[test]
+    fn zoom_changes_terminal_size_not_ui() {
+        use crate::workspace::Pane;
+        use crate::workspace::info_pane::{InfoContextSnapshot, InfoKind};
+        let ctx = InfoContextSnapshot {
+            open_tabs: 1,
+            open_panes: 1,
+            alt_scroll_locked: false,
+            active_images: vec![],
+            jcode_home: None,
+            profile: StudioProfile::default(),
+        };
+        let mut ws = Workspace::from_initial_pane(Pane::new_info(InfoKind::Diagnostics, &ctx));
+        ws.profile = StudioProfile::default();
+        let ui_before = ws.profile.ui_font_pt();
+        assert!(ws.zoom(1));
+        assert_eq!(ws.profile.terminal_pt(), StudioProfile::default().font_size_px + ZOOM_STEP_PT);
+        assert_eq!(ws.profile.ui_font_pt(), ui_before);
+        assert!(ws.zoom(0));
+        assert_eq!(ws.profile.terminal_pt(), StudioProfile::default().font_size_px);
     }
 
     #[test]

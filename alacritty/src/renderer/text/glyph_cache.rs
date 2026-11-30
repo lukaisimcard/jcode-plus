@@ -276,6 +276,15 @@ impl GlyphCache {
         self.load_common_glyphs(loader);
     }
 
+    /// Drop cached glyphs and reload the common set without clearing the shared GL atlas.
+    ///
+    /// Used for a second cache (UI chrome text) after [`Self::reset_glyph_cache`] on the first
+    /// one already cleared the atlas both caches share.
+    pub fn reload_glyph_cache<L: LoadGlyph>(&mut self, loader: &mut L) {
+        self.cache = Default::default();
+        self.load_common_glyphs(loader);
+    }
+
     /// Update the inner font size.
     ///
     /// NOTE: To reload the renderers's fonts [`Self::reset_glyph_cache`] should be called

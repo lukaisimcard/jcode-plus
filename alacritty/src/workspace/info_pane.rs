@@ -300,8 +300,10 @@ impl InfoPane {
                 let items = [
                     ("Theme Preset", p.theme.name().to_string(), "Cycle T3 Code / Onyx Black / T3 Obsidian / Midnight / Emerald / Ember / Daylight", "custom:theme"),
                     ("Accent Color", p.accent.label().to_string(), "Cycle accent highlight (Theme / Indigo / Cyan / Mint / Amber / Rose / Violet / Pink)", "custom:accent"),
-                    ("Font Size (+)", format!("{:.2} pt", p.font_size_px), "Increase workspace & terminal font size by 0.75 pt", "custom:font_up"),
-                    ("Font Size (-)", format!("{:.2} pt", p.font_size_px), "Decrease workspace & terminal font size by 0.75 pt", "custom:font_down"),
+                    ("Terminal Zoom (+)", format!("{:.2} pt", p.terminal_pt()), "Ctrl +/- / Ctrl+0 to reset. Zooms terminal panes only, not the UI", "custom:font_up"),
+                    ("Terminal Zoom (-)", format!("{:.2} pt", p.terminal_pt()), "Ctrl +/- / Ctrl+0 to reset. Ctrl+wheel over a pane also zooms", "custom:font_down"),
+                    ("Terminal Zoom Reset", format!("{:.2} pt", super::theme::StudioProfile::default().font_size_px), "Ctrl+0: back to the default terminal font size", "custom:font_reset"),
+                    ("UI Scale", format!("{:.0}%", p.ui_scale() * 100.0), "Cycle chrome size (80% / 90% / 100% / 110% / 125% / 150%). Terminal unchanged", "custom:ui_scale"),
                     ("Left Sidebar", on_off(p.show_sidebar).to_string(), "Show/hide the T3-style session & view navigation rail", "custom:sidebar"),
                     ("Top Header Bar", on_off(p.show_top_bar).to_string(), "Show/hide the top workspace tab & action bar", "custom:topbar"),
                     ("Bottom Status Bar", on_off(p.show_status_bar).to_string(), "Show/hide the bottom customizer & status strip", "custom:statusbar"),
@@ -321,7 +323,7 @@ impl InfoPane {
             InfoKind::Diagnostics => {
                 let items = [
                     ("Application", "jcode+ Studio".to_string(), "Standalone GPU workspace (Kitty graphics + OSC 9/99)".to_string()),
-                    ("Active Theme", ctx.profile.theme.name().to_string(), format!("Accent: {} | Font: {:.1}pt", ctx.profile.accent.label(), ctx.profile.font_size_px)),
+                    ("Active Theme", ctx.profile.theme.name().to_string(), format!("Accent: {} | Terminal: {:.1}pt | UI: {:.0}%", ctx.profile.accent.label(), ctx.profile.terminal_pt(), ctx.profile.ui_scale() * 100.0)),
                     ("Workspaces Open", ctx.open_tabs.to_string(), "Ctrl+Shift+T new, Ctrl+Shift+D detach".to_string()),
                     ("Panes Open", ctx.open_panes.to_string(), "Ctrl+Shift+\\ or - to split".to_string()),
                     (

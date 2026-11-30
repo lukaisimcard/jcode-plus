@@ -455,6 +455,12 @@ pub struct Display {
     context: ManuallyDrop<PossiblyCurrentContext>,
 
     glyph_cache: GlyphCache,
+    /// Glyph cache for workspace chrome text (UI scale), separate from the terminal cells.
+    ui_glyph_cache: GlyphCache,
+    /// Chrome font size in points, before DPI scaling.
+    ui_font_pt: f32,
+    /// Chrome cell size from `ui_glyph_cache`.
+    ui_cell: (f32, f32),
     meter: Meter,
 
     /// Workspace chrome drawn above the terminal content.
@@ -466,6 +472,7 @@ impl Display {
         window: Window,
         gl_context: NotCurrentContext,
         config: &UiConfig,
+        ui_font_pt: f32,
         _tabbed: bool,
     ) -> Result<Display, Error> {
         let raw_window_handle = window.raw_window_handle();
@@ -477,6 +484,10 @@ impl Display {
         debug!("Loading \"{}\" font", &config.font.normal().family);
         let font = config.font.clone().with_size(font_size);
         let mut glyph_cache = GlyphCache::new(rasterizer, &font)?;
+
+        let ui_font = config.font.clone().with_size(FontSize::new(ui_font_pt).scale(scale_factor));
+        let mut ui_glyph_cache = GlyphCache::new(Rasterizer::new()?, &ui_font)?;
+        let ui_cell = compute_cell_size(config, &ui_glyph_cache.font_metrics());
 
         let metrics = glyph_cache.font_metrics();
         let (cell_width, cell_height) = compute_cell_size(config, &metrics);
@@ -504,6 +515,7 @@ impl Display {
         debug!("Filling glyph cache with common glyphs");
         renderer.with_loader(|mut api| {
             glyph_cache.reset_glyph_cache(&mut api);
+            ui_glyph_cache.reload_glyph_cache(&mut api);
         });
 
         let padding = config.window.padding(window.scale_factor as f32);
@@ -587,6 +599,9 @@ impl Display {
             raw_window_handle,
             damage_tracker,
             glyph_cache,
+            ui_glyph_cache,
+            ui_font_pt,
+            ui_cell,
             hint_state,
             size_info,
             font_size,
@@ -702,9 +717,36 @@ impl Display {
     /// Reset glyph cache.
     fn reset_glyph_cache(&mut self) {
         let cache = &mut self.glyph_cache;
+        let ui_cache = &mut self.ui_glyph_cache;
         self.renderer.with_loader(|mut api| {
+            // The caches share one atlas: clear it once, then refill both.
             cache.reset_glyph_cache(&mut api);
+            ui_cache.reload_glyph_cache(&mut api);
         });
+    }
+
+    /// Chrome (UI scale) cell size in pixels.
+    pub fn ui_cell(&self) -> (f32, f32) {
+        self.ui_cell
+    }
+
+    /// Set the chrome font size in points. Rasterizes only when the pixel size changes.
+    pub fn set_ui_font_pt(&mut self, pt: f32, config: &UiConfig) {
+        self.ui_font_pt = pt;
+        let size = FontSize::new(pt).scale(self.window.scale_factor as f32);
+        if size == self.ui_glyph_cache.font_size {
+            return;
+        }
+        let font = config.font.clone().with_size(size);
+        self.ui_cell = Self::update_font_size(&mut self.ui_glyph_cache, config, &font);
+        info!("UI cell size: {} x {}", self.ui_cell.0, self.ui_cell.1);
+        self.pending_renderer_update.get_or_insert(Default::default()).clear_font_cache = true;
+        self.damage_tracker.frame().mark_fully_damaged();
+    }
+
+    /// Re-apply the chrome font after a DPI change.
+    pub fn rescale_ui_font(&mut self, config: &UiConfig) {
+        self.set_ui_font_pt(self.ui_font_pt, config);
     }
 
     // XXX: this function must not call to any `OpenGL` related tasks. Renderer updates are
@@ -1148,6 +1190,16 @@ impl Display {
 
         let size_info = self.size_info;
         let metrics = self.glyph_cache.font_metrics();
+        // Chrome text is laid out on the UI cell grid, not the (zoomable) terminal one.
+        let ui_size = SizeInfo::new(
+            size_info.width(),
+            size_info.height(),
+            self.ui_cell.0,
+            self.ui_cell.1,
+            size_info.padding_x(),
+            size_info.padding_y(),
+            false,
+        );
 
         let rects = self
             .workspace_overlay
@@ -1157,7 +1209,7 @@ impl Display {
             .collect();
         self.renderer.draw_rects(&size_info, &metrics, rects);
 
-        let glyph_cache = &mut self.glyph_cache;
+        let glyph_cache = &mut self.ui_glyph_cache;
         let bg_alpha = if self.workspace_overlay.transparent_text { 0.0 } else { 1.0 };
         let shadow = self.workspace_overlay.text_shadow;
         for line in &self.workspace_overlay.text {
@@ -1173,7 +1225,7 @@ impl Display {
                     line.bg,
                     0.0,
                     &line.text,
-                    &size_info,
+                    &ui_size,
                     glyph_cache,
                 );
             }
@@ -1184,7 +1236,7 @@ impl Display {
                 line.bg,
                 bg_alpha,
                 &line.text,
-                &size_info,
+                &ui_size,
                 glyph_cache,
             );
         }
