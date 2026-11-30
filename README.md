@@ -10,13 +10,21 @@
 
 <p align="center">
   <a href="../../releases/latest"><img alt="Download" src="https://img.shields.io/badge/download-latest%20release-black?style=flat-square"></a>
+  <a href="../../actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/lukaisimcard/jcode-plus/ci.yml?branch=main&style=flat-square&label=CI"></a>
   <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-black?style=flat-square">
   <img alt="Rust" src="https://img.shields.io/badge/rust-1.85%2B-black?style=flat-square&logo=rust">
   <a href="#license"><img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-black?style=flat-square"></a>
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/split.png" alt="jcode+ with two jcode agents side by side" width="100%">
+  <b><a href="../../releases/latest">Download the installer or portable zip</a></b> ·
+  <a href="#features">Features</a> ·
+  <a href="#screenshots">Screenshots</a> ·
+  <a href="#keyboard-shortcuts">Shortcuts</a>
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/hero.png" alt="jcode+ running two jcode agents side by side: a codebase tour with an inline Mermaid diagram and a code change with its diff" width="100%">
 </p>
 
 jcode+ wraps jcode in a native desktop shell: tabs, split panes, a thread and project
@@ -43,6 +51,7 @@ several of them.
 - Tabs with browser-style dragging: reorder, tear off into a new window, drop onto another window to merge.
 - Binary split panes (`Ctrl+Shift+\` / `Ctrl+Shift+-`), focus and swap with the arrow keys, pop a pane out to its own window.
 - Save and restore the whole workspace (windows, tabs, splits and jcode threads) on launch.
+- Reopening a project picks up where you left off: its open tab, else its most recent jcode thread.
 
 **Agent integration**
 - Sidebar with **Projects**, **Threads** (LLM-summarised titles), **Recent** and **Usage** (live rate limits for every connected account).
@@ -57,8 +66,9 @@ several of them.
 - Survives GPU resets and driver updates by rebuilding the GL context instead of crashing.
 
 **Voice prompting**
-- `Ctrl+Alt+D` or the status-bar mic dictates into the focused jcode prompt, with a live transcript and input-level meter.
-- Choose the microphone, engine (Windows online dictation or offline), language and pause length in Settings.
+- `Ctrl+Alt+D` or the status-bar mic dictates into the focused jcode prompt, with an input-level meter.
+- Transcribed locally by [Whisper](https://github.com/ggml-org/whisper.cpp) (downloaded once, about 190 MB). Nothing leaves your PC.
+- Choose the microphone and engine (Whisper, Windows online, Windows offline) in Settings.
 
 **Look and feel**
 - T3 Code inspired chrome with nine built-in themes and a **Theme Studio** (HSV editor, live preview, import / export / share codes).
@@ -69,28 +79,35 @@ several of them.
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/settings.png" alt="Settings, including the voice options"><br><sub><b>Settings</b>: everything is one click away, including the new voice options.</sub></td>
-    <td width="50%"><img src="docs/screenshots/theme-studio.png" alt="Theme Studio"><br><sub><b>Theme Studio</b>: built-in themes, your own themes, share codes.</sub></td>
+    <td width="50%"><img src="docs/screenshots/settings.png" alt="Settings"><br><sub><b>Settings</b>: every option is one click away. Click or press Enter to cycle through the choices.</sub></td>
+    <td width="50%"><img src="docs/screenshots/theme-studio.png" alt="Theme Studio"><br><sub><b>Theme Studio</b>: nine built-in themes, your own themes and share codes.</sub></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/screenshots/voice.png" alt="Voice prompting"><br><sub><b>Voice prompting</b>: live level meter while you talk to jcode.</sub></td>
-    <td width="50%"><img src="docs/screenshots/single.png" alt="A single jcode pane"><br><sub><b>One agent, full window</b>: sidebar with projects, threads and usage.</sub></td>
+    <td width="50%"><img src="docs/screenshots/diff.png" alt="A jcode diff"><br><sub><b>Diffs and code blocks</b>: copy any of them raw with one click or <code>Ctrl+Shift+P</code>, no gutters or line numbers.</sub></td>
+    <td width="50%" valign="top"><sub><b>Also in the box</b><br>
+      Inline images and Mermaid diagrams (Kitty graphics) · tabs you can tear off into windows ·
+      native notifications when an unwatched agent finishes · live rate limits for every connected
+      account · local Whisper voice prompting · rebindable shortcuts · GPU reset recovery.</sub></td>
   </tr>
 </table>
 
 ## Install
 
-1. Install [jcode](https://github.com/1jehuang/jcode) and make sure `jcode` is on your `PATH`
-   (or place `jcode.exe` next to `jcode-plus.exe`).
-2. Download `jcode-plus-<version>-windows-x64.zip` from the [latest release](../../releases/latest).
-3. Unzip anywhere and run `jcode-plus.exe`. It is portable: settings live in `.jcode-plus\` next to the executable.
+First install [jcode](https://github.com/1jehuang/jcode) and make sure `jcode` is on your `PATH`.
+Then grab jcode+ from the [latest release](../../releases/latest):
 
-Requires Windows 10 1809 or newer and a GPU with OpenGL 3.3.
+| Download | For |
+| --- | --- |
+| `jcode-plus-<version>-setup-x64.exe` | **Installer.** Installs for your user without admin rights (or for all users), adds Start menu and optional desktop shortcuts, and an uninstaller. Settings live in `%APPDATA%\jcode+`. |
+| `jcode-plus-<version>-windows-x64-portable.zip` | **Portable.** Unzip anywhere (a USB stick works) and run `jcode-plus.exe`. Settings stay in `.jcode-plus\` next to the executable. |
+
+Requires Windows 10 1809 or newer and a GPU with OpenGL 3.3. Windows SmartScreen may warn
+about an unsigned download the first time: choose **More info > Run anyway**.
 
 ## Build from source
 
 ```powershell
-git clone <this repository> jcode-plus
+git clone https://github.com/lukaisimcard/jcode-plus.git
 cd jcode-plus
 
 # Optimised build with the bundled ConPTY next to the binary (MSVC toolchain)
@@ -98,6 +115,9 @@ powershell -ExecutionPolicy Bypass -File scripts\build-release.ps1 -Toolchain ms
 
 # or with the GNU toolchain
 powershell -ExecutionPolicy Bypass -File scripts\build-release.ps1 -Toolchain gnu -Out dist
+
+# Release artifacts: portable zip + installer (needs Inno Setup 6 for the installer)
+powershell -ExecutionPolicy Bypass -File scripts\package.ps1 -Version 0.1.0
 
 # Tests
 cargo test -p alacritty --bin jcode-plus
@@ -129,33 +149,39 @@ Press `Ctrl+/` in the app for the full cheat sheet. The most used defaults:
 ## Voice prompting
 
 Press `Ctrl+Alt+D` (or click **Dictate** in the status bar) in a jcode pane, speak, and
-press it again to stop. Each finished phrase is typed into the prompt without pressing
-Enter, so you can review it first (or turn on **Voice Auto-send**).
+press it again to stop. The text is typed into the prompt without pressing Enter, so you
+can review it first (or turn on **Voice Auto-send**).
+
+The default engine is **Whisper (local)**: jcode+ records while you talk and transcribes
+with [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (`small.en`) when you stop,
+about 3 seconds for 10 seconds of speech on a modern CPU. The engine and model (about
+190 MB) are downloaded on first use into `%LOCALAPPDATA%\jcode-plus\whisper`, with progress
+shown in the dictation pill. Audio never leaves your machine.
 
 | Setting | What it does |
 | --- | --- |
 | Voice Microphone | Cycles through your input devices. The chosen mic becomes the Windows default only while dictating and is restored afterwards. |
-| Voice Engine | **Auto** uses Windows online dictation and falls back to the offline recogniser. **Windows only** or **Offline** force one. |
-| Voice Language | Recogniser language, or the system language. |
-| Voice Pause | How much silence ends a phrase. Raise it if words get cut off. |
+| Voice Engine | **Whisper (local)**, **Windows online** dictation, or the **Windows offline** recogniser. |
+| Voice Language | Language for the Windows engines (Whisper uses English). |
+| Voice Pause | Silence that ends a phrase (Windows engines). |
 | Voice Auto-send | Press Enter for you when you stop. |
 
 If you see *No speech recognized*, the message tells you why: a peak level near 0% means
 the selected microphone heard silence, so pick another one in **Settings > Voice
-Microphone**. For the most accurate engine, enable **Settings > Privacy & security >
-Speech > Online speech recognition** in Windows (the **Windows Speech** row opens it).
+Microphone**.
 
 ## Configuration
 
 | File | Purpose |
 | --- | --- |
-| `.jcode-plus\studio.toml` | Theme, layout, zoom, shortcuts, voice settings |
-| `.jcode-plus\workspace.json` | Saved windows, tabs, splits and threads |
-| `.jcode-plus\themes\*.jcode-theme.toml` | Your custom themes |
-| `.jcode-plus\jcode+.toml` | Regular [Alacritty configuration](https://alacritty.org/config-alacritty.html) (fonts, colours, bindings) |
+| `studio.toml` | Theme, layout, zoom, shortcuts, voice settings |
+| `workspace.json` | Saved windows, tabs, splits and threads |
+| `themes\*.jcode-theme.toml` | Your custom themes |
+| `jcode+.toml` | Regular [Alacritty configuration](https://alacritty.org/config-alacritty.html) (fonts, colours, bindings) |
 
-The `.jcode-plus` folder sits next to `jcode-plus.exe`. When running from a source checkout
-it is created in the repository root.
+These live in `%APPDATA%\jcode+` for installed copies and in `.jcode-plus\` next to
+`jcode-plus.exe` for the portable zip. When running from a source checkout they are in the
+repository's `.jcode-plus\`.
 
 ## Credits
 
@@ -171,6 +197,10 @@ jcode+ stands on the shoulders of these projects and their contributors:
   [`alacritty_terminal/assets/conpty/NOTICE.txt`](alacritty_terminal/assets/conpty/NOTICE.txt)).
 - **[kitty](https://sw.kovidgoyal.net/kitty/graphics-protocol/)** by Kovid Goyal, for the
   graphics protocol used for inline images.
+- **[whisper.cpp](https://github.com/ggml-org/whisper.cpp)** by Georgi Gerganov and contributors,
+  and OpenAI's [Whisper](https://github.com/openai/whisper) models, for local voice prompting
+  (downloaded on first use, MIT licensed).
+- **[Inno Setup](https://jrsoftware.org/isinfo.php)** by Jordan Russell and Martijn Laan, for the installer.
 - **[T3 Code](https://github.com/pingdotgg/t3code)**, whose clean interface inspired the studio chrome.
 
 ### Contributors
