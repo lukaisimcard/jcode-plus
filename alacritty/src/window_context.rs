@@ -725,6 +725,7 @@ impl WindowContext {
                 },
                 // Never keep a tab/window drag alive without focus: the release may go elsewhere.
                 WinitEvent::WindowEvent { event: WindowEvent::Focused(false), .. } => {
+                    self.workspace.agent_notify.window_focused = false;
                     if self.workspace.cancel_tab_drag("focus lost") {
                         self.dirty = true;
                     }
@@ -732,6 +733,8 @@ impl WindowContext {
                 },
                 // Hot-reload edited theme files (background scan, wakes this window).
                 WinitEvent::WindowEvent { event: WindowEvent::Focused(true), .. } => {
+                    self.workspace.agent_notify.window_focused = true;
+                    self.workspace.clear_active_unread();
                     self.workspace.themes_on_focus(win_id, event_proxy);
                     passthrough.push(ev);
                 },
@@ -835,6 +838,24 @@ impl WindowContext {
 
         if drag_moved {
             self.follow_window_drag();
+        }
+
+        // jcode turns that finished while unwatched: unread dot, urgency, toast / OS notification.
+        let finished = self.workspace.agent_notify_poll();
+        for f in &finished {
+            use crate::workspace::agent_notify::Visibility;
+            self.dirty = true;
+            match f.visibility {
+                Visibility::Away => {
+                    self.display.window.set_urgent(true);
+                    crate::notify::dispatch_notification(&f.os_title(), &f.os_body(), 1, false);
+                },
+                Visibility::Background => {
+                    let ev = EventType::WorkspaceToast(Some(f.toast()));
+                    let _ = event_proxy.send_event(Event::new(ev, win_id));
+                },
+                Visibility::Watching => (),
+            }
         }
 
         if let Some(profile) = self.take_profile_change() {

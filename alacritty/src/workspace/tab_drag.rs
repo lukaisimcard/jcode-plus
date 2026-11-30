@@ -502,6 +502,7 @@ mod tests {
             sidebar_open: true,
             project: Some("p"),
             hover: None,
+            merge_back: false,
         };
         let pal = StudioThemeId::default().palette();
         let (mut r, mut t) = (Vec::new(), Vec::new());

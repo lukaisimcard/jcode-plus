@@ -34,6 +34,7 @@ use crate::workspace::icons::Icon;
 use crate::workspace::theme::StudioProfile;
 
 pub mod chrome;
+pub mod agent_notify;
 pub mod copy_media;
 pub mod dropdown;
 pub mod effort_picker;
@@ -376,6 +377,8 @@ pub struct Workspace {
     pub drop_hover: bool,
     /// Stop / Queue composer popover and hit zones.
     pub stopq: stop_queue::StopqUi,
+    /// Finished-turn tracker (notifications, Ctrl+Shift+J jump target).
+    pub agent_notify: agent_notify::AgentNotify,
     /// Resolved shortcut map (rebuilt only when `profile.keybinds` changes).
     pub keymap: keybinds::Keymap,
     /// Keyboard Shortcuts view + cheat sheet state.
@@ -449,6 +452,7 @@ impl Workspace {
             peer_windows: 0,
             drop_hover: false,
             stopq: Default::default(),
+            agent_notify: Default::default(),
             keymap: Default::default(),
             shortcuts: Default::default(),
             save_ui: Default::default(),
@@ -495,6 +499,7 @@ impl Workspace {
             peer_windows: 0,
             drop_hover: false,
             stopq: Default::default(),
+            agent_notify: Default::default(),
             keymap: Default::default(),
             shortcuts: Default::default(),
             save_ui: Default::default(),

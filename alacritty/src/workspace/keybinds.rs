@@ -355,6 +355,8 @@ pub enum Action {
     QueueMessage,
     CompactThread,
     CopyImage,
+    JumpToFinished,
+    ToggleAgentNotify,
 }
 
 pub struct ActionSpec {
@@ -421,6 +423,8 @@ pub static ACTIONS: &[ActionSpec] = &[
     spec(A::QueueMessage, "queue_message", "Queue or send message", C::Agent, &["Ctrl+Shift+Q"]),
     spec(A::CompactThread, "compact_thread", "Compact jcode thread (/compact)", C::Agent, &[]),
     spec(A::CopyImage, "copy_image", "Copy inline image (hovered or newest)", C::View, &["Ctrl+Shift+Y"]),
+    spec(A::JumpToFinished, "jump_to_finished", "Jump to last finished jcode pane", C::Agent, &["Ctrl+Shift+J"]),
+    spec(A::ToggleAgentNotify, "toggle_agent_notify", "Toggle agent finish notifications", C::Agent, &["Ctrl+Shift+N"]),
 ];
 
 /// Built-in terminal bindings (Alacritty config, not rebindable here). Shown in the cheat

@@ -624,6 +624,9 @@ pub struct StudioProfile {
     pub keybinds: crate::workspace::keybinds::Overrides,
     /// Reopen the saved workspace (windows, tabs, splits, jcode threads) on launch.
     pub restore_workspace: bool,
+    /// Notify (OS toast / in-window toast, urgency hint, unread dot) when a jcode turn of
+    /// 10s or more finishes while its pane is not being watched.
+    pub agent_notify: bool,
     // --- Custom themes (workspace::theme_custom) ---
     /// Active user theme by name (`None` = the built-in `theme`). `theme` keeps the user
     /// theme's built-in root, so older builds still load a sensible preset.
@@ -656,6 +659,7 @@ impl Default for StudioProfile {
             icons: crate::workspace::icons::IconStyle::Symbols,
             keybinds: Default::default(),
             restore_workspace: true,
+            agent_notify: true,
             theme_name: None,
             custom: Default::default(),
         }

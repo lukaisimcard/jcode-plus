@@ -533,6 +533,18 @@ impl Workspace {
                 self.ext_compact_focused();
             },
             Action::CopyImage => self.copy_image_action(window_size, window_id, proxy),
+            Action::JumpToFinished => {
+                if !self.jump_to_finished() {
+                    let msg = "No finished jcode turns waiting".to_string();
+                    let ev = crate::event::EventType::WorkspaceToast(Some(msg));
+                    let _ = proxy.send_event(Event::new(ev, window_id));
+                }
+            },
+            Action::ToggleAgentNotify => {
+                let msg = self.toggle_agent_notify().to_string();
+                let ev = crate::event::EventType::WorkspaceToast(Some(msg));
+                let _ = proxy.send_event(Event::new(ev, window_id));
+            },
             Action::CheatSheet => {
                 if self.is_stock_single_terminal() {
                     return None;
