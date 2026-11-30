@@ -392,6 +392,12 @@ pub fn highlighted_at<T>(
     point: Point,
     mouse_mods: ModifiersState,
 ) -> Option<HintMatch> {
+    // The mouse point can come from a different viewport (window vs pane, or a pane that just
+    // resized), so it may lie outside this terminal's grid. Indexing with it panics.
+    if !point_in_grid(term, point) {
+        return None;
+    }
+
     let mouse_mode = term.mode().intersects(TermMode::MOUSE_MODE);
 
     config.hints.enabled.iter().find_map(|hint| {
@@ -422,10 +428,21 @@ pub fn highlighted_at<T>(
     })
 }
 
+/// Whether `point` addresses a real cell of `term`'s grid (including scrollback).
+fn point_in_grid<T>(term: &Term<T>, point: Point) -> bool {
+    let grid = term.grid();
+    point.line >= grid.topmost_line()
+        && point.line <= grid.bottommost_line()
+        && point.column.0 < grid.columns()
+}
+
 /// Retrieve the hyperlink with its range, if there is one at the specified point.
 ///
 /// This will only return contiguous cells, even if another hyperlink with the same ID exists.
 fn hyperlink_at<T>(term: &Term<T>, point: Point) -> Option<(Hyperlink, Match)> {
+    if !point_in_grid(term, point) {
+        return None;
+    }
     let hyperlink = term.grid()[point].hyperlink()?;
 
     let grid = term.grid();
@@ -595,6 +612,17 @@ mod tests {
     use alacritty_terminal::vte::ansi::Handler;
 
     use super::*;
+
+    #[test]
+    fn out_of_grid_points_are_rejected() {
+        let term = mock_term("ab\r\ncd");
+        assert!(point_in_grid(&term, Point::new(Line(0), Column(0))));
+        assert!(!point_in_grid(&term, Point::new(Line(-47), Column(0))));
+        assert!(!point_in_grid(&term, Point::new(Line(99), Column(0))));
+        assert!(!point_in_grid(&term, Point::new(Line(0), Column(999))));
+        // Must not panic for a point above scrollback (the reported crash).
+        assert!(hyperlink_at(&term, Point::new(Line(-47), Column(3))).is_none());
+    }
 
     #[test]
     fn hint_label_generation() {
