@@ -307,7 +307,7 @@ pub fn cells(s: &str) -> usize {
 /// bleeds into the next one (measured in jcode+ screenshots). Symbols mode avoids code points
 /// with the Unicode Emoji property (DirectWrite maps those to Segoe UI Emoji, which draws
 /// them double width), so this list stays short.
-const OVERHANG: [char; 3] = ['\u{2605}', '\u{2318}', '\u{29c9}'];
+const OVERHANG: [char; 4] = ['\u{26ed}', '\u{2605}', '\u{2318}', '\u{29c9}'];
 
 /// Cells an icon visually occupies: [`cells`] plus one for overhanging fallback glyphs.
 pub fn span(s: &str) -> usize {
