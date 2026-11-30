@@ -304,6 +304,11 @@ pub struct StudioProfile {
     pub show_status_bar: bool,
     pub show_pane_headers: bool,
     pub sidebar_width_px: f32,
+    /// Sidebar collapsed to the slim icon rail (`sidebar_width_px` is kept for expand).
+    pub sidebar_collapsed: bool,
+    /// Folded sidebar section keys (`projects`, `threads`, `recent`, `views`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sidebar_folded: Vec<String>,
     pub font_size_px: f32,
     pub opacity: f32,
     /// Provider id last picked in the model dropdown (`jcode -p`).
@@ -327,6 +332,8 @@ impl Default for StudioProfile {
             show_status_bar: true,
             show_pane_headers: false,
             sidebar_width_px: 192.0,
+            sidebar_collapsed: false,
+            sidebar_folded: Vec::new(),
             font_size_px: 11.25,
             opacity: 1.0,
             last_provider: None,
@@ -385,10 +392,3 @@ impl StudioProfile {
         config.font = config.font.clone().with_size(crossfont::Size::new(self.font_size_px.clamp(7.0, 28.0)));
     }
 }
-    /// Sidebar collapsed to the slim icon rail (`sidebar_width_px` is kept for expand).
-    pub sidebar_collapsed: bool,
-    /// Folded sidebar section keys (`projects`, `threads`, `recent`, `views`).
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub sidebar_folded: Vec<String>,
-            sidebar_collapsed: false,
-            sidebar_folded: Vec::new(),
