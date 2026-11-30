@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::display::OverlayRect;
@@ -370,26 +371,40 @@ pub fn ellipsize(s: &str, max: usize) -> String {
     out
 }
 
-/// Cached `git rev-parse --abbrev-ref HEAD` lookup for the status bar.
+/// Cached `git rev-parse --abbrev-ref HEAD` lookup for the status bar. `git` runs on a
+/// background thread so the render thread never waits for it.
 #[derive(Debug, Default)]
 pub struct GitBranchCache {
     dir: Option<PathBuf>,
-    branch: Option<String>,
     checked: Option<Instant>,
+    /// `(dir, branch)` written by the lookup thread.
+    result: Arc<Mutex<Option<(PathBuf, Option<String>)>>>,
+    in_flight: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl GitBranchCache {
     const TTL: Duration = Duration::from_secs(10);
 
-    /// Current branch for `dir`, refreshing at most every 10 seconds.
-    pub fn branch_for(&mut self, dir: &Path) -> Option<&str> {
+    /// Last known branch for `dir`, refreshed in the background at most every 10 seconds.
+    pub fn branch_for(&mut self, dir: &Path) -> Option<String> {
+        use std::sync::atomic::Ordering;
         let stale = self.checked.is_none_or(|t| t.elapsed() > Self::TTL);
-        if stale || self.dir.as_deref() != Some(dir) {
+        let moved = self.dir.as_deref() != Some(dir);
+        if (stale || moved) && !self.in_flight.swap(true, Ordering::AcqRel) {
             self.dir = Some(dir.to_path_buf());
             self.checked = Some(Instant::now());
-            self.branch = read_git_branch(dir);
+            let (result, in_flight, dir) = (self.result.clone(), self.in_flight.clone(), dir.to_path_buf());
+            let spawned = std::thread::Builder::new().name("jcode-plus-git-branch".into()).spawn(move || {
+                let branch = read_git_branch(&dir);
+                *result.lock().unwrap_or_else(|e| e.into_inner()) = Some((dir, branch));
+                in_flight.store(false, Ordering::Release);
+            });
+            if spawned.is_err() {
+                self.in_flight.store(false, Ordering::Release);
+            }
         }
-        self.branch.as_deref()
+        let guard = self.result.lock().unwrap_or_else(|e| e.into_inner());
+        guard.as_ref().filter(|(d, _)| d == dir).and_then(|(_, b)| b.clone())
     }
 }
 

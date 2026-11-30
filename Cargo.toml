@@ -12,8 +12,9 @@ edition = "2024"
 rust-version = "1.85.0"
 
 [profile.release]
-lto = "thin"
-debug = 1
+lto = "fat"
+codegen-units = 1
+debug = "line-tables-only"
 incremental = false
 
 [workspace.dependencies]

@@ -455,25 +455,14 @@ impl InfoPane {
 
     fn load_tasks(&mut self, ctx: &InfoContextSnapshot) {
         let Some(dir) = sessions_dir(ctx) else { return };
-        let Ok(entries) = fs::read_dir(dir) else { return };
-        let mut files: Vec<(SystemTime, PathBuf)> = entries
-            .filter_map(|e| e.ok())
-            .map(|e| e.path())
-            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("json"))
-            .filter_map(|p| Some((p.metadata().ok()?.modified().ok()?, p)))
-            .collect();
-        files.sort_by(|a, b| b.0.cmp(&a.0));
-        files.truncate(15);
-
-        for (_, path) in files {
-            let Ok(raw) = fs::read_to_string(&path) else { continue };
-            let Ok(json) = serde_json::from_str::<Value>(&raw) else { continue };
-            let session = json.get("short_name").and_then(|v| v.as_str()).unwrap_or("-").to_string();
-            let Some(todos) = json.get("todos").and_then(|v| v.as_array()) else { continue };
-            for t in todos {
-                let status = t.get("status").and_then(|v| v.as_str()).unwrap_or("pending").to_string();
-                let priority = t.get("priority").and_then(|v| v.as_str()).unwrap_or("normal").to_string();
-                let name = t.get("name").and_then(|v| v.as_str()).unwrap_or("-").to_string();
+        let (tasks, loaded) = task_rows(dir);
+        if !loaded {
+            self.status_hint = "Loading tasks".into();
+        } else if self.status_hint == "Loading tasks" {
+            self.status_hint.clear();
+        }
+        for [session, status, priority, name] in tasks.iter().cloned() {
+            {
                 self.rows.push(InfoRow {
                     cells: vec![session.clone(), status.clone(), priority.clone(), name.clone()],
                     sort_keys: vec![
@@ -710,6 +699,101 @@ impl InfoPane {
 
 fn on_off(v: bool) -> &'static str {
     if v { "On" } else { "Off" }
+}
+
+type TaskRow = [String; 4];
+
+#[derive(Default)]
+struct TaskCache {
+    dir: Option<PathBuf>,
+    rows: std::sync::Arc<Vec<TaskRow>>,
+    loaded: bool,
+    in_flight: bool,
+    /// Parsed todos per session file, keyed by path, reused while its mtime is unchanged.
+    files: std::collections::HashMap<PathBuf, (SystemTime, Vec<TaskRow>)>,
+}
+
+static TASKS: std::sync::Mutex<Option<TaskCache>> = std::sync::Mutex::new(None);
+
+/// Todos of the 15 newest jcode sessions in `dir`: the last result immediately, plus a
+/// background refresh (only changed files are parsed again). `false` until the first load.
+fn task_rows(dir: PathBuf) -> (std::sync::Arc<Vec<TaskRow>>, bool) {
+    let mut guard = TASKS.lock().unwrap_or_else(|e| e.into_inner());
+    let cache = guard.get_or_insert_with(TaskCache::default);
+    if cache.dir.as_ref() != Some(&dir) {
+        *cache = TaskCache { dir: Some(dir.clone()), ..Default::default() };
+    }
+    let out = (cache.rows.clone(), cache.loaded);
+    if !cache.in_flight {
+        cache.in_flight = true;
+        let previous = std::mem::take(&mut cache.files);
+        drop(guard);
+        let spawned = std::thread::Builder::new().name("jcode-plus-tasks".into()).spawn(move || {
+            let (rows, files) = scan_tasks(&dir, previous);
+            let mut guard = TASKS.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(cache) = guard.as_mut().filter(|c| c.dir.as_ref() == Some(&dir)) {
+                cache.rows = std::sync::Arc::new(rows);
+                cache.files = files;
+                cache.loaded = true;
+                cache.in_flight = false;
+            }
+        });
+        if spawned.is_err() {
+            if let Some(cache) = TASKS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                cache.in_flight = false;
+            }
+        }
+    }
+    out
+}
+
+fn scan_tasks(
+    dir: &std::path::Path,
+    mut previous: std::collections::HashMap<PathBuf, (SystemTime, Vec<TaskRow>)>,
+) -> (Vec<TaskRow>, std::collections::HashMap<PathBuf, (SystemTime, Vec<TaskRow>)>) {
+    let mut files: Vec<(SystemTime, PathBuf)> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("json"))
+        .filter_map(|p| Some((p.metadata().ok()?.modified().ok()?, p)))
+        .collect();
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+    files.truncate(15);
+
+    let mut rows = Vec::new();
+    let mut kept = std::collections::HashMap::new();
+    for (mtime, path) in files {
+        let parsed = match previous.remove(&path) {
+            Some((t, r)) if t == mtime => r,
+            _ => parse_task_file(&path),
+        };
+        rows.extend(parsed.iter().cloned());
+        kept.insert(path, (mtime, parsed));
+    }
+    (rows, kept)
+}
+
+fn parse_task_file(path: &std::path::Path) -> Vec<TaskRow> {
+    let Ok(raw) = fs::read_to_string(path) else { return Vec::new() };
+    let Ok(json) = serde_json::from_str::<Value>(&raw) else { return Vec::new() };
+    let session = json.get("short_name").and_then(|v| v.as_str()).unwrap_or("-").to_string();
+    let Some(todos) = json.get("todos").and_then(|v| v.as_array()) else { return Vec::new() };
+    let field = |t: &Value, key: &str, default: &str| {
+        t.get(key).and_then(|v| v.as_str()).unwrap_or(default).to_string()
+    };
+    todos
+        .iter()
+        .map(|t| {
+            [
+                session.clone(),
+                field(t, "status", "pending"),
+                field(t, "priority", "normal"),
+                field(t, "name", "-"),
+            ]
+        })
+        .collect()
 }
 
 fn sessions_dir(ctx: &InfoContextSnapshot) -> Option<PathBuf> {
