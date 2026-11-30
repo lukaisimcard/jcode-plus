@@ -3363,6 +3363,25 @@ mod tests {
     }
 
     #[test]
+    fn win32_input_mode_follows_decset_9001_only_when_enabled() {
+        use crate::vte::ansi::{Handler, PrivateMode};
+        let size = TermSize::new(20, 5);
+        let mut term = Term::new(Config::default(), &size, VoidListener);
+        term.set_private_mode(PrivateMode::Unknown(9001));
+        assert!(!term.mode().contains(TermMode::WIN32_INPUT), "off unless configured");
+
+        let config = Config { win32_input: true, ..Config::default() };
+        let mut term = Term::new(config, &size, VoidListener);
+        term.set_private_mode(PrivateMode::Unknown(9001));
+        assert!(term.mode().contains(TermMode::WIN32_INPUT));
+        // A child's RIS must not drop ConPTY's input mode.
+        term.reset_state();
+        assert!(term.mode().contains(TermMode::WIN32_INPUT));
+        term.unset_private_mode(PrivateMode::Unknown(9001));
+        assert!(!term.mode().contains(TermMode::WIN32_INPUT));
+    }
+
+    #[test]
     fn full_damage() {
         let size = TermSize::new(100, 10);
         let mut term = Term::new(Config::default(), &size, VoidListener);
