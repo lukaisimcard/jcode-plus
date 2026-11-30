@@ -33,6 +33,7 @@ use crate::workspace::tab_bar::{TabBarHit, TabBarLayout, TabChip, TabSortMode};
 use crate::workspace::icons::Icon;
 use crate::workspace::theme::StudioProfile;
 
+pub mod active_agents;
 pub mod chrome;
 pub mod agent_notify;
 pub mod code_blocks;
@@ -1470,6 +1471,7 @@ impl Workspace {
         if self.profile.show_sidebar && sidebar_rect.width >= 8.0 {
             self.sync_projects_view();
             self.sidebar.usage = Some(usage::snapshot(self.sidebar.wake.as_ref()));
+            self.sidebar.agents = self.active_agents();
             let side_opts = self.sidebar_opts();
             let side_tabs: Vec<SidebarTabItem<'_>> = self
                 .tabs
@@ -1502,7 +1504,7 @@ impl Workspace {
             let project_dir = self.project_dir();
             let branch = project_dir
                 .as_ref()
-                .and_then(|d| self.git_branch.branch_for(d).map(str::to_string));
+                .and_then(|d| self.git_branch.branch_for(d));
             let path_s = project_dir.as_ref().map(|d| d.display().to_string());
             let context = self.ext.meter().map(|m| (m.label(), m.frac()));
             let params = status_bar::StatusBarParams {
@@ -1944,6 +1946,15 @@ impl Workspace {
                         self.handle_project_hit(hit, config, window_size, window_id, proxy);
                     },
                     SidebarHit::RefreshUsage => usage::refresh_now(),
+                    SidebarHit::FocusAgent(id) => {
+                        self.focus_pane(id);
+                    },
+                    SidebarHit::StopAgent(id) => {
+                        self.stopq_stop(id);
+                    },
+                    SidebarHit::ResumeAgent(id) => {
+                        self.stopq_resume(id);
+                    },
                     SidebarHit::ToggleSection(_)
                     | SidebarHit::ToggleCollapse
                     | SidebarHit::ExpandTo(_) => {},

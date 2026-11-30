@@ -251,7 +251,7 @@ pub fn same_path(a: &Path, b: &Path) -> bool {
 
 /// Project folder of terminal pane `pid`: the folder it was launched in, else the working
 /// dir of the jcode thread it resumed.
-fn pane_project_dir(pid: crate::workspace::layout::PaneId) -> Option<PathBuf> {
+pub fn pane_project_dir(pid: crate::workspace::layout::PaneId) -> Option<PathBuf> {
     crate::workspace::session_store::launch_cwd(pid).or_else(|| {
         let id = crate::workspace::threads::pane_thread(pid)?;
         crate::workspace::threads::thread(&id)?.working_dir

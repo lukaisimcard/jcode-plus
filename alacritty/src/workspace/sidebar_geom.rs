@@ -36,10 +36,13 @@ pub enum SidebarSection {
     Recent,
     Usage,
     Views,
+    /// jcode panes working / stopped in this window.
+    Active,
 }
 
 impl SidebarSection {
-    pub const ALL: [SidebarSection; 5] = [Self::Projects, Self::Threads, Self::Recent, Self::Views, Self::Usage];
+    pub const ALL: [SidebarSection; 6] =
+        [Self::Projects, Self::Threads, Self::Recent, Self::Views, Self::Usage, Self::Active];
 
     pub fn key(self) -> &'static str {
         match self {
@@ -48,6 +51,7 @@ impl SidebarSection {
             Self::Recent => "recent",
             Self::Usage => "usage",
             Self::Views => "views",
+            Self::Active => "active",
         }
     }
 
@@ -58,6 +62,7 @@ impl SidebarSection {
             Self::Recent => "RECENT",
             Self::Usage => "USAGE",
             Self::Views => "VIEWS",
+            Self::Active => "ACTIVE",
         }
     }
 }
@@ -367,7 +372,7 @@ impl Workspace {
 
     /// Cheap per-frame render options for `SidebarLayout::build`.
     pub(super) fn sidebar_opts(&self) -> SidebarOpts {
-        let mut folded = [false; 5];
+        let mut folded = [false; SidebarSection::ALL.len()];
         for (i, s) in SidebarSection::ALL.iter().enumerate() {
             folded[i] = is_folded(&self.profile, *s);
         }

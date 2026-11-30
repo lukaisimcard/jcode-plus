@@ -27,6 +27,8 @@ use crate::workspace::{Pane, PaneKind, Workspace};
 
 const MAX_INPUT_CHARS: usize = 4000;
 const SWALLOW_CAP: usize = 16;
+/// Message sent by Resume after a stopped turn.
+pub const RESUME_MESSAGE: &str = "continue";
 
 /// Height of the composer footer strip under every studio pane.
 pub fn footer_height(cell_h: f32) -> f32 {
@@ -72,9 +74,15 @@ pub struct PaneStopq {
     pub queued: u32,
     /// Stop was requested and jcode has not reported idle yet.
     pub stopping: bool,
+    /// The user stopped this turn and has not resumed it (offers Resume while idle).
+    pub paused: bool,
 }
 
 impl PaneStopq {
+    /// The pane's title has reported a jcode turn state (busy or idle).
+    pub fn is_jcode(&self) -> bool {
+        parse_title(&self.title) != TitleState::Unknown
+    }
     /// Feed the pane's current title. Returns true when it changed.
     pub fn observe_title(&mut self, title: Option<&str>) -> bool {
         let title = title.unwrap_or("");
@@ -86,6 +94,10 @@ impl PaneStopq {
         match parse_title(title) {
             TitleState::Busy(elapsed) => {
                 self.busy = true;
+                // Busy titles keep ticking (`~9s`, `~10s`) until the interrupt lands.
+                if !self.stopping {
+                    self.paused = false;
+                }
                 self.elapsed.clear();
                 self.elapsed.push_str(elapsed.unwrap_or(""));
             },
@@ -111,7 +123,13 @@ impl PaneStopq {
     pub fn note_stop(&mut self) {
         if self.busy {
             self.stopping = true;
+            self.paused = true;
         }
+    }
+
+    /// Resume was sent: the next turn starts.
+    pub fn note_resume(&mut self) {
+        self.paused = false;
     }
 }
 
@@ -192,6 +210,7 @@ fn shortcut_for(action: Option<crate::workspace::keybinds::Action>) -> Option<Sh
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StopqHit {
     Stop(PaneId),
+    Resume(PaneId),
     Compose(PaneId),
     Footer(PaneId),
     Submit,
@@ -200,7 +219,7 @@ enum StopqHit {
 
 impl StopqHit {
     fn is_button(self) -> bool {
-        matches!(self, Self::Stop(_) | Self::Compose(_) | Self::Submit)
+        matches!(self, Self::Stop(_) | Self::Resume(_) | Self::Compose(_) | Self::Submit)
     }
 }
 
@@ -278,6 +297,17 @@ impl Workspace {
         log::debug!("stopq: stop pane {:?} busy={}", id, tp.stopq.busy);
         let _ = tp.notifier.0.send(Msg::Input(stop_bytes(mode).into()));
         tp.stopq.note_stop();
+        true
+    }
+
+    /// Resume a stopped jcode turn in `id` by asking it to continue.
+    pub fn stopq_resume(&mut self, id: PaneId) -> bool {
+        if !self.stopq_send(id, RESUME_MESSAGE) {
+            return false;
+        }
+        if let Some(PaneKind::Terminal(tp)) = self.panes.get_mut(&id).map(|p| &mut p.kind) {
+            tp.stopq.note_resume();
+        }
         true
     }
 
@@ -388,6 +418,9 @@ impl Workspace {
     /// Left-button press hook. Returns true when consumed.
     pub fn stopq_click(&mut self, px: f32, py: f32) -> bool {
         match self.stopq.hit(px, py) {
+            Some(StopqHit::Resume(id)) => {
+                self.stopq_resume(id);
+            },
             Some(StopqHit::Stop(id)) => {
                 self.stopq_stop(id);
             },
@@ -602,6 +635,14 @@ fn draw_footer(
         };
         push_text(overlay, sq.x + icon + 6.0, text_y, txt.to_string(), fg, lbg);
         zones.push((stop, StopqHit::Stop(c.id)));
+    } else if stop_fits && s.paused {
+        let hovered = chrome::is_hover(c.hover, stop);
+        let lbg = draw_button(&mut overlay.rects, stop, Btn::Primary, hovered, false, bg, pal);
+        let fg = if st.glossy { st.primary_text } else { pal.text_primary };
+        let label = "Resume";
+        let lx = stop.x + ((stop.width - chrome::text_px(label.len(), cw)) * 0.5).max(4.0);
+        push_text(overlay, lx, text_y, label.to_string(), fg, lbg);
+        zones.push((stop, StopqHit::Resume(c.id)));
     }
 
     // Queued badge, left of the (reserved) Stop slot.
@@ -624,6 +665,8 @@ fn draw_footer(
     } else if s.busy {
         let e = if s.elapsed.is_empty() { String::new() } else { format!(" {}", s.elapsed) };
         (pal.warning, format!("Working{e}"))
+    } else if s.paused {
+        (pal.danger, "Stopped".to_string())
     } else {
         (pal.success, "Ready".to_string())
     };
@@ -750,6 +793,26 @@ mod tests {
         assert!(!s.busy && !s.stopping);
         assert_eq!(s.queued, 0);
         assert!(s.elapsed.is_empty());
+    }
+
+    #[test]
+    fn stop_marks_paused_until_the_next_turn() {
+        let mut s = PaneStopq::default();
+        s.observe_title(Some("jcode/x Rat \u{00b7} work ~3s"));
+        assert!(s.is_jcode());
+        s.note_stop();
+        assert!(s.paused && s.stopping);
+        // Ticking busy titles before the interrupt lands keep it paused.
+        s.observe_title(Some("jcode/x Rat \u{00b7} work ~4s"));
+        assert!(s.paused);
+        s.observe_title(Some("jcode/x Rat \u{00b7} last ~4s"));
+        assert!(s.paused && !s.stopping && !s.busy);
+        // Resumed (by us or by typing in jcode): the new turn clears it.
+        s.observe_title(Some("jcode/x Rat \u{00b7} work ~1s"));
+        assert!(!s.paused);
+        let mut idle = PaneStopq::default();
+        idle.note_stop();
+        assert!(!idle.paused, "stopping an idle pane is a no-op");
     }
 
     #[test]

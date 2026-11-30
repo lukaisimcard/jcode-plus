@@ -5,10 +5,11 @@ use std::path::PathBuf;
 
 use crate::display::{OverlayRect, OverlayTextLine};
 use crate::event::EventProxy;
+use crate::workspace::active_agents::{self, ActiveAgent};
 use crate::workspace::chrome::{self, is_hover, text_px};
 use crate::workspace::icons::{self, Icon};
 use crate::workspace::info_pane::InfoKind;
-use crate::workspace::layout::PaneRect;
+use crate::workspace::layout::{PaneId, PaneRect};
 use crate::workspace::projects::{self, ProjectHit, ProjectsView, SectionMetrics};
 use crate::workspace::sidebar_geom::{self, SidebarSection};
 use crate::workspace::theme::StudioPalette;
@@ -47,13 +48,19 @@ pub enum SidebarHit {
     ExpandTo(SidebarSection),
     /// USAGE status line: refetch account usage now.
     RefreshUsage,
+    /// ACTIVE row: show this jcode pane's tab and focus it.
+    FocusAgent(PaneId),
+    /// ACTIVE row button: interrupt the running turn.
+    StopAgent(PaneId),
+    /// ACTIVE row button: continue a stopped turn.
+    ResumeAgent(PaneId),
 }
 
 /// Per-frame sidebar presentation options (cheap `Copy`, no allocation).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SidebarOpts {
     /// Folded flags indexed like `SidebarSection::ALL`.
-    pub folded: [bool; 5],
+    pub folded: [bool; SidebarSection::ALL.len()],
     /// Highlight the right-edge resize hairline.
     pub edge_active: bool,
     pub hover: Option<(f32, f32)>,
@@ -101,6 +108,8 @@ pub struct SidebarLayout {
     /// Rows derived from `usage`, rebuilt when its generation changes.
     usage_rows: Vec<usage::Row>,
     usage_gen: u64,
+    /// ACTIVE section rows, set by the workspace each frame (empty hides the section).
+    pub agents: Vec<ActiveAgent>,
 }
 
 impl Default for SidebarLayout {
@@ -117,6 +126,7 @@ impl Default for SidebarLayout {
             usage: None,
             usage_rows: Vec::new(),
             usage_gen: u64::MAX,
+            agents: Vec::new(),
         }
     }
 }
@@ -129,6 +139,7 @@ fn section_icon(s: SidebarSection) -> Icon {
         SidebarSection::Recent => Icon::Recent,
         SidebarSection::Usage => Icon::Tokens,
         SidebarSection::Views => Icon::Views,
+        SidebarSection::Active => Icon::Running,
     }
 }
 
@@ -339,6 +350,33 @@ impl SidebarLayout {
             });
             self.zones.push(HitZone { rect: chev, hit: SidebarHit::ToggleCollapse });
             cur_y += cta_h + 14.0;
+        }
+
+        // Section ACTIVE: jcode panes working / stopped, with Stop / Resume.
+        if !self.agents.is_empty() && cur_y + cell_h + 4.0 < limit_y {
+            let open = self.header(
+                SidebarSection::Active, opts, pad_x, inner_w, &mut cur_y, cell_w, cell_h, pal,
+                rects, text,
+            );
+            if open {
+                let metrics = SectionMetrics {
+                    pad_x,
+                    inner_w,
+                    row_h,
+                    cell_w,
+                    cell_h,
+                    limit_y,
+                    draw_header: false,
+                };
+                let mut zones = Vec::new();
+                cur_y = active_agents::build_section(
+                    &self.agents, &metrics, cur_y, opts.hover, pal, rects, text, &mut zones,
+                );
+                self.zones.extend(zones.into_iter().map(|(rect, hit)| HitZone { rect, hit }));
+                cur_y += 10.0;
+            } else {
+                cur_y += 4.0;
+            }
         }
 
         // Section 0: PROJECTS (rows owned by workspace/projects.rs).
@@ -768,6 +806,9 @@ impl SidebarLayout {
         icon(&mut self.zones, rects, text, y, Icon::NewThread.glyph(), SidebarHit::NewSession, true);
         y += step + 8.0;
         for s in SidebarSection::ALL {
+            if s == SidebarSection::Active && self.agents.is_empty() {
+                continue;
+            }
             if y + btn >= bottom - 6.0 {
                 break;
             }
@@ -842,6 +883,9 @@ mod tests {
     fn rail_renders_icons() {
         let (sb, text) = build(sidebar_geom::RAIL_W, &SidebarOpts::default());
         for s in SidebarSection::ALL {
+            if s == SidebarSection::Active {
+                continue;
+            }
             assert!(sb.zones.iter().any(|z| z.hit == SidebarHit::ExpandTo(s)));
         }
         assert!(sb.zones.iter().any(|z| z.hit == SidebarHit::ToggleCollapse));
@@ -852,7 +896,7 @@ mod tests {
             icons::set_style(style);
             let (_, text) = build(sidebar_geom::RAIL_W, &SidebarOpts::default());
             if style != IconStyle::Off {
-                for s in SidebarSection::ALL {
+                for s in SidebarSection::ALL.into_iter().filter(|s| *s != SidebarSection::Active) {
                     let g = section_icon(s).get(style);
                     assert!(text.iter().any(|l| l.text == g), "{style:?} {s:?}");
                 }
