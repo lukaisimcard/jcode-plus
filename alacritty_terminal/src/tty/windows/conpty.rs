@@ -10,7 +10,9 @@ use windows_sys::Win32::Foundation::{HANDLE, S_OK};
 use windows_sys::Win32::System::Console::{
     COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON, ResizePseudoConsole,
 };
-use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows_sys::Win32::System::LibraryLoader::{
+    GetProcAddress, LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW, LoadLibraryW,
+};
 use windows_sys::core::{HRESULT, PWSTR};
 use windows_sys::{s, w};
 
@@ -75,7 +77,7 @@ impl ConptyApi {
     fn load_conpty() -> Option<Self> {
         type LoadedFn = unsafe extern "system" fn() -> isize;
         unsafe {
-            let hmodule = LoadLibraryW(w!("conpty.dll"));
+            let hmodule = load_conpty_module();
             if hmodule.is_null() {
                 return None;
             }
@@ -89,6 +91,79 @@ impl ConptyApi {
                 close: mem::transmute::<LoadedFn, ClosePseudoConsoleFn>(close_fn),
             })
         }
+    }
+}
+
+/// Windows Terminal ConPTY embedded in the binary, so inline images work no matter where the
+/// executable is copied. Extracted next to nothing else, in a versioned cache directory.
+static EMBEDDED_CONPTY_DLL: &[u8] = include_bytes!("../../../assets/conpty/conpty.dll");
+static EMBEDDED_OPENCONSOLE: &[u8] = include_bytes!("../../../assets/conpty/OpenConsole.exe");
+
+/// Locate and load conpty.dll.
+///
+/// Order: next to the executable, then the embedded copy extracted to
+/// `%LOCALAPPDATA%\jcode-plus\conpty\<size>`, then the normal DLL search path.
+/// conpty.dll looks for OpenConsole.exe in its own directory, so loading by full path with
+/// `LOAD_WITH_ALTERED_SEARCH_PATH` keeps the pair together.
+fn load_conpty_module() -> windows_sys::Win32::Foundation::HMODULE {
+    let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_path_buf()));
+    let candidates = exe_dir
+        .into_iter()
+        .filter(|dir| dir.join("OpenConsole.exe").is_file())
+        .chain(extract_embedded_conpty());
+
+    for dir in candidates {
+        let dll = dir.join("conpty.dll");
+        if !dll.is_file() {
+            continue;
+        }
+        let wide: Vec<u16> = dll.as_os_str().encode_wide().chain(Some(0)).collect();
+        let hmodule =
+            unsafe { LoadLibraryExW(wide.as_ptr(), ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
+        if !hmodule.is_null() {
+            info!("Loaded conpty.dll from {}", dir.display());
+            return hmodule;
+        }
+    }
+
+    unsafe { LoadLibraryW(w!("conpty.dll")) }
+}
+
+/// Write the embedded ConPTY pair to a per-user cache dir if not already there.
+fn extract_embedded_conpty() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from)?;
+    let dir = base.join("jcode-plus").join("conpty").join(format!(
+        "{}-{}",
+        EMBEDDED_CONPTY_DLL.len(),
+        EMBEDDED_OPENCONSOLE.len()
+    ));
+    let write_if_needed = |name: &str, bytes: &[u8]| -> std::io::Result<()> {
+        let path = dir.join(name);
+        if std::fs::metadata(&path).map(|m| m.len() as usize == bytes.len()).unwrap_or(false) {
+            return Ok(());
+        }
+        // Write to a temp name then rename, so concurrent instances never load a partial file.
+        let tmp = dir.join(format!("{name}.{}.tmp", std::process::id()));
+        std::fs::write(&tmp, bytes)?;
+        match std::fs::rename(&tmp, &path) {
+            Ok(()) => Ok(()),
+            // Another instance won the race and the file is in use: fine if complete.
+            Err(_) if path.is_file() => {
+                let _ = std::fs::remove_file(&tmp);
+                Ok(())
+            },
+            Err(err) => Err(err),
+        }
+    };
+    let result = std::fs::create_dir_all(&dir)
+        .and_then(|_| write_if_needed("OpenConsole.exe", EMBEDDED_OPENCONSOLE))
+        .and_then(|_| write_if_needed("conpty.dll", EMBEDDED_CONPTY_DLL));
+    match result {
+        Ok(()) => Some(dir),
+        Err(err) => {
+            warn!("Could not extract bundled conpty.dll to {}: {err}", dir.display());
+            None
+        },
     }
 }
 
