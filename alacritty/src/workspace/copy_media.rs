@@ -320,39 +320,65 @@ pub fn spawn_copy(img: ImageCopy, window_id: WindowId, proxy: EventLoopProxy<Eve
 impl Workspace {
     /// Image under the mouse, else the newest visible image of the focused terminal.
     pub fn image_for_copy(&mut self, window_size: &SizeInfo) -> Option<ImageCopy> {
-        let (cw, ch) = (window_size.cell_width(), window_size.cell_height());
-
-        if let Some((px, py)) = self.hover_pos {
-            // Candidate panes with their content origin and terminal size.
-            let mut candidates = Vec::new();
-            if self.is_stock_single_terminal() {
-                candidates.push((self.active_pane_id(), (0.0, 0.0), *window_size));
-            } else {
-                for &(id, outer) in &self.last_pane_rects {
-                    if outer.contains(px, py) {
-                        let inner = self.pane_inner_rect(outer, ch);
-                        candidates.push((id, (inner.x, inner.y), inner.to_size_info(cw, ch)));
-                    }
-                }
-            }
-            for (id, origin, size) in candidates {
-                let Some(PaneKind::Terminal(tp)) = self.panes.get(&id).map(|p| &p.kind) else {
-                    continue;
-                };
-                let Some((col, line)) = cell_at(px, py, origin, &size) else { continue };
-                let gfx = tp.terminal.lock().renderable_graphics();
-                if let Some(image_id) = image_at(&gfx.placements, col, line) {
-                    if let Some(frame) = gfx.images.iter().find(|i| i.id == image_id) {
-                        return Some(frame.into());
-                    }
-                }
-            }
+        if let Some(img) = self.image_under_mouse(window_size) {
+            return Some(img);
         }
-
         let tp = self.focused_or_any_terminal_pane_mut()?;
         let gfx = tp.terminal.lock().renderable_graphics();
         let newest = gfx.placements.last()?;
         gfx.images.iter().find(|i| i.id == newest.image_id).map(ImageCopy::from)
+    }
+
+    /// Ctrl+Click on an inline image: open it full size in the OS viewer. `true` when consumed
+    /// (the release is swallowed too, so jcode never sees half a click).
+    pub fn image_ctrl_click(
+        &mut self,
+        px: f32,
+        py: f32,
+        window_size: &SizeInfo,
+        window_id: WindowId,
+        proxy: &EventLoopProxy<Event>,
+    ) -> bool {
+        let m = self.modifiers;
+        if !m.control_key() || m.shift_key() || m.alt_key() {
+            return false;
+        }
+        self.hover_pos = Some((px, py));
+        let Some(img) = self.image_under_mouse(window_size) else { return false };
+        spawn_open(img, window_id, proxy.clone());
+        self.image_click_down = true;
+        true
+    }
+
+    /// Image whose visible placement is under the mouse.
+    pub fn image_under_mouse(&self, window_size: &SizeInfo) -> Option<ImageCopy> {
+        let (cw, ch) = (window_size.cell_width(), window_size.cell_height());
+        let (px, py) = self.hover_pos?;
+        // Candidate panes with their content origin and terminal size.
+        let mut candidates = Vec::new();
+        if self.is_stock_single_terminal() {
+            candidates.push((self.active_pane_id(), (0.0, 0.0), *window_size));
+        } else {
+            for &(id, outer) in &self.last_pane_rects {
+                if outer.contains(px, py) {
+                    let inner = self.pane_inner_rect(outer, ch);
+                    candidates.push((id, (inner.x, inner.y), inner.to_size_info(cw, ch)));
+                }
+            }
+        }
+        for (id, origin, size) in candidates {
+            let Some(PaneKind::Terminal(tp)) = self.panes.get(&id).map(|p| &p.kind) else {
+                continue;
+            };
+            let Some((col, line)) = cell_at(px, py, origin, &size) else { continue };
+            let gfx = tp.terminal.lock().renderable_graphics();
+            if let Some(image_id) = image_at(&gfx.placements, col, line) {
+                if let Some(frame) = gfx.images.iter().find(|i| i.id == image_id) {
+                    return Some(frame.into());
+                }
+            }
+        }
+        None
     }
 
     /// Image `id` from any terminal pane (Images view rows), focused pane first.

@@ -729,6 +729,7 @@ impl WindowContext {
             match &ev {
                 WinitEvent::WindowEvent { event: WindowEvent::ModifiersChanged(mods), .. } => {
                     self.modifiers = *mods;
+                    self.workspace.modifiers = mods.state();
                     passthrough.push(ev);
                 },
                 // Never keep a tab/window drag alive without focus: the release may go elsewhere.

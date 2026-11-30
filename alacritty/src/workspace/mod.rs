@@ -36,6 +36,7 @@ use crate::workspace::theme::StudioProfile;
 pub mod chrome;
 pub mod agent_notify;
 pub mod code_blocks;
+pub mod code_picker;
 pub mod copy_media;
 pub mod dropdown;
 pub mod effort_picker;
@@ -354,6 +355,12 @@ pub struct Workspace {
     pane_header_hits: Vec<PaneHeaderHitZone>,
     /// "copy" badges on visible jcode code block / diff headers (rebuilt every frame).
     pub code_badges: Vec<code_blocks::CodeBadge>,
+    /// Numbered code block / diff picker (copy_code_block_picker keybind).
+    pub code_picker: code_picker::CodePicker,
+    /// Keyboard modifiers as of the last ModifiersChanged (Ctrl+Click on images).
+    pub modifiers: winit::keyboard::ModifiersState,
+    /// A Ctrl+Click opened an image: swallow the matching release.
+    pub image_click_down: bool,
     pub dragging_divider: Option<PaneId>,
     pub alt_scroll_locked: bool,
     /// Defaults applied to every new jcode pane (selected project folder, model, provider).
@@ -441,6 +448,9 @@ impl Workspace {
             last_pane_rects: Vec::new(),
             pane_header_hits: Vec::new(),
             code_badges: Vec::new(),
+            code_picker: Default::default(),
+            modifiers: Default::default(),
+            image_click_down: false,
             dragging_divider: None,
             alt_scroll_locked: false,
             spawn_defaults: model_picker::spawn_defaults_from_profile(),
@@ -489,6 +499,9 @@ impl Workspace {
             last_pane_rects: Vec::new(),
             pane_header_hits: Vec::new(),
             code_badges: Vec::new(),
+            code_picker: Default::default(),
+            modifiers: Default::default(),
+            image_click_down: false,
             dragging_divider: None,
             alt_scroll_locked: false,
             spawn_defaults: payload.spawn_defaults,
@@ -1508,6 +1521,7 @@ impl Workspace {
 
         self.build_model_popup(window_size, &pal, &mut overlay);
         self.build_code_badges(window_size, &pal, &mut overlay);
+        self.build_code_picker(window_size, &pal, &mut overlay);
         self.build_stopq_overlay(window_size, &pal, &mut overlay);
         self.build_tab_drag_overlay(win_w, win_h, cw, ch, &pal, &mut overlay);
         self.build_cheat_sheet(win_w, win_h, cw, ch, &pal, &mut overlay);
@@ -1591,7 +1605,10 @@ impl Workspace {
     ) -> WorkspaceInputResult {
         if key.state != ElementState::Pressed {
             // Swallow releases of picker shortcuts so kitty release sequences do not reach jcode.
-            if self.picker_key_release(&key.logical_key) || self.stopq_key_release(&key.logical_key) {
+            if self.picker_key_release(&key.logical_key)
+                || self.stopq_key_release(&key.logical_key)
+                || self.code_picker_key_release(&key.logical_key)
+            {
                 return WorkspaceInputResult::Consumed;
             }
             return WorkspaceInputResult::Ignored;
@@ -1613,6 +1630,9 @@ impl Workspace {
             return WorkspaceInputResult::Consumed;
         }
         if self.model_picker_key(&key.logical_key, &mods) {
+            return WorkspaceInputResult::Consumed;
+        }
+        if self.code_picker_key(&key.logical_key, &mods, window_id, proxy) {
             return WorkspaceInputResult::Consumed;
         }
         // Prompt typing in Tokens / Skills / Plugins goes before shortcuts.
@@ -1747,6 +1767,9 @@ impl Workspace {
         proxy: &EventLoopProxy<Event>,
         clipboard_copy: &mut dyn FnMut(&str),
     ) -> WorkspaceInputResult {
+        if state == ElementState::Released && button == MouseButton::Left && std::mem::take(&mut self.image_click_down) {
+            return WorkspaceInputResult::Consumed;
+        }
         if state == ElementState::Released && button == MouseButton::Left && self.themes_release() {
             return WorkspaceInputResult::Consumed;
         }
@@ -1786,6 +1809,12 @@ impl Workspace {
             return WorkspaceInputResult::Consumed;
         }
         if self.model_picker_click(px, py) {
+            return WorkspaceInputResult::Consumed;
+        }
+        if self.code_picker_click(px, py, window_id, proxy) {
+            return WorkspaceInputResult::Consumed;
+        }
+        if self.image_ctrl_click(px, py, window_size, window_id, proxy) {
             return WorkspaceInputResult::Consumed;
         }
         if self.stopq_click(px, py) {
@@ -2025,6 +2054,9 @@ impl Workspace {
         if self.model_picker_hover(px, py) || self.model_picker.is_open() {
             return true;
         }
+        if self.code_picker_hover(px, py) || self.code_picker.is_open() {
+            return true;
+        }
         if let Some(redraw) = self.sidebar_motion(px, py, window_size) {
             return redraw;
         }
@@ -2093,6 +2125,9 @@ impl Workspace {
 
     pub fn handle_mouse_wheel(&mut self, delta: MouseScrollDelta) -> bool {
         if self.model_picker_scroll(delta) {
+            return true;
+        }
+        if self.code_picker_scroll(delta) {
             return true;
         }
         if self.shortcuts_wheel(delta) {

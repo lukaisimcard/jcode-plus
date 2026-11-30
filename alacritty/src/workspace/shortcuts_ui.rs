@@ -539,6 +539,13 @@ impl Workspace {
                 self.copy_code_block_at_mouse_action(window_size, window_id, proxy)
             },
             Action::OpenImage => self.open_image_action(window_size, window_id, proxy),
+            Action::CodeBlockPicker => {
+                // Swallow the release of the chord's final key (kitty / win32-input).
+                let text = self.keymap.chord_text(Action::CodeBlockPicker);
+                let last = text.split(" / ").next().and_then(|c| c.rsplit('+').next());
+                let opener = last.filter(|k| k.chars().count() == 1).map(str::to_string);
+                self.code_picker_action(opener, window_id, proxy);
+            },
             Action::JumpToFinished => {
                 if !self.jump_to_finished() {
                     let msg = "No finished jcode turns waiting".to_string();

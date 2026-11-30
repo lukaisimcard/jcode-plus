@@ -271,7 +271,7 @@ fn toast(proxy: &EventLoopProxy<Event>, window_id: WindowId, msg: String) {
     let _ = proxy.send_event(Event::new(EventType::WorkspaceToast(Some(msg)), window_id));
 }
 
-fn copy_block(block: Option<CodeBlock>, none_msg: &str, window_id: WindowId, proxy: &EventLoopProxy<Event>) {
+pub fn copy_block(block: Option<CodeBlock>, none_msg: &str, window_id: WindowId, proxy: &EventLoopProxy<Event>) {
     let msg = match block {
         Some(b) if b.text.is_empty() => format!("The {} is empty", b.describe()),
         Some(b) if set_clipboard_text(&b.text) => format!("Copied {}", b.describe()),
@@ -282,13 +282,18 @@ fn copy_block(block: Option<CodeBlock>, none_msg: &str, window_id: WindowId, pro
 }
 
 impl Workspace {
-    /// Last block in the focused (or any) terminal pane.
-    pub fn last_code_block(&mut self) -> Option<CodeBlock> {
-        let tp = self.focused_or_any_terminal_pane_mut()?;
+    /// Blocks in the focused (or any) terminal pane, oldest first.
+    pub fn all_code_blocks(&mut self) -> Vec<CodeBlock> {
+        let Some(tp) = self.focused_or_any_terminal_pane_mut() else { return Vec::new() };
         let term = tp.terminal.lock();
         let bottom = term.grid().bottommost_line();
         let (_, rows) = grid_rows(&term, bottom - SCAN_WINDOW, bottom);
-        find_blocks(&rows).pop()
+        find_blocks(&rows)
+    }
+
+    /// Last block in the focused (or any) terminal pane.
+    pub fn last_code_block(&mut self) -> Option<CodeBlock> {
+        self.all_code_blocks().pop()
     }
 
     /// Block under the mouse, if any.

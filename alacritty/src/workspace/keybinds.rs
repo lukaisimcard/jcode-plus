@@ -360,6 +360,7 @@ pub enum Action {
     CopyLastCodeBlock,
     CopyCodeBlockAtMouse,
     OpenImage,
+    CodeBlockPicker,
 }
 
 pub struct ActionSpec {
@@ -429,9 +430,11 @@ pub static ACTIONS: &[ActionSpec] = &[
     spec(A::CopyImage, "copy_image", "Copy inline image (hovered or newest)", C::View, &["Ctrl+Shift+Y"]),
     spec(A::JumpToFinished, "jump_to_finished", "Jump to last finished jcode pane", C::Agent, &["Ctrl+Alt+J"]),
     spec(A::ToggleAgentNotify, "toggle_agent_notify", "Toggle agent finish notifications", C::Agent, &["Ctrl+Shift+N"]),
-    spec(A::CopyLastCodeBlock, "copy_last_code_block", "Copy last code block or diff (raw)", C::View, &["Alt+Y"]),
+    // Not Alt+Y: that is jcode's own copy_selection_toggle.
+    spec(A::CopyLastCodeBlock, "copy_last_code_block", "Copy last code block or diff (raw)", C::View, &["Ctrl+Alt+Y"]),
     spec(A::CopyCodeBlockAtMouse, "copy_code_block_at_mouse", "Copy code block or diff under mouse", C::View, &["Alt+Shift+Y"]),
-    spec(A::OpenImage, "open_image", "Open inline image in viewer", C::View, &["Alt+O"]),
+    spec(A::OpenImage, "open_image", "Open inline image in viewer (or Ctrl+Click it)", C::View, &["Alt+O"]),
+    spec(A::CodeBlockPicker, "code_block_picker", "Pick a code block or diff to copy (1-9)", C::View, &["Ctrl+Shift+P"]),
 ];
 
 /// Built-in terminal bindings (Alacritty config, not rebindable here). Shown in the cheat
@@ -441,6 +444,7 @@ pub static TERMINAL_BINDINGS: &[(&str, &str)] = &[
     ("Paste", "Ctrl+Shift+V"),
     ("Paste", "Shift+Insert"),
     ("Find in scrollback", "Ctrl+Shift+F"),
+    ("Vi mode (keyboard select, y copies)", "Ctrl+Shift+Space"),
     ("Terminal zoom", "Ctrl+Wheel"),
     #[cfg(windows)]
     ("Fullscreen", "Alt+Enter"),
@@ -759,10 +763,22 @@ mod tests {
     #[test]
     fn reserved_and_unbindable_chords() {
         // jcode's own keys must reach the pane: no default workspace action may claim them.
-        let jcode = ["Ctrl+Shift+K", "Ctrl+Shift+J", "Shift+Enter", "Alt+U", "Alt+D"];
+        let jcode = [
+            "Ctrl+Shift+K", "Ctrl+Shift+J", "Shift+Enter", "Alt+U", "Alt+D",
+            // jcode defaults (jcode-base config/default_file.rs).
+            "Alt+Y", "Alt+H", "Alt+J", "Alt+K", "Alt+L", "Alt+M", "Alt+T", "Alt+S", "Alt+G", "Alt+I",
+            "Alt+N", "Alt+C", "Alt+Shift+M",
+        ];
         for s in ACTIONS {
             for d in s.defaults {
-                assert!(!jcode.contains(d), "{} steals jcode chord {d}", s.id);
+                assert!(!jcode.iter().any(|j| c(j) == c(d)), "{} steals jcode chord {d}", s.id);
+            }
+        }
+        // Built-in terminal chords are not shadowed by a default action either.
+        for (label, keys) in TERMINAL_BINDINGS {
+            if let Some(chord) = Chord::parse(keys) {
+                let km = Keymap::build(&Overrides::new());
+                assert_eq!(km.lookup(&chord), None, "{label} shadowed");
             }
         }
 
