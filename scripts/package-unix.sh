@@ -97,7 +97,7 @@ package_macos() {
     if [ "$SKIP_BUILD" != "--skip-build" ]; then
         for t in "${targets[@]}"; do
             rustup target add "$t" > /dev/null
-            MACOSX_DEPLOYMENT_TARGET=10.12 cargo build --release --locked -p alacritty --bin "$NAME" --target "$t"
+            MACOSX_DEPLOYMENT_TARGET=11.0 cargo build --release --locked -p alacritty --bin "$NAME" --target "$t"
         done
     fi
     bin="$DIST/$NAME-universal"

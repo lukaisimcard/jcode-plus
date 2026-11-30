@@ -106,7 +106,7 @@ Then grab jcode+ from the [latest release](../../releases/latest):
 Windows SmartScreen may warn about an unsigned download the first time: choose
 **More info > Run anyway**.
 
-**macOS** (10.12 or newer, Apple silicon and Intel)
+**macOS** (11 Big Sur or newer, Apple silicon and Intel)
 
 | Download | For |
 | --- | --- |

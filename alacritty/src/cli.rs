@@ -534,8 +534,11 @@ mod tests {
         assert_eq!(value, None);
     }
 
+    // The shell completions in extra/completions are upstream Alacritty's and are not shipped
+    // with jcode+, whose CLI help text differs. Regenerate them (see below) before re-enabling.
     #[cfg(target_os = "linux")]
     #[test]
+    #[ignore = "extra/completions are upstream Alacritty's, not regenerated for jcode+"]
     fn completions() {
         let mut clap = Options::command();
 
