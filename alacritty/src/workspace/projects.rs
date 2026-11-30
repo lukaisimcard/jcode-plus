@@ -249,6 +249,24 @@ pub fn same_path(a: &Path, b: &Path) -> bool {
     path_key(a) == path_key(b)
 }
 
+/// Project folder of terminal pane `pid`: the folder it was launched in, else the working
+/// dir of the jcode thread it resumed.
+fn pane_project_dir(pid: crate::workspace::layout::PaneId) -> Option<PathBuf> {
+    crate::workspace::session_store::launch_cwd(pid).or_else(|| {
+        let id = crate::workspace::threads::pane_thread(pid)?;
+        crate::workspace::threads::thread(&id)?.working_dir
+    })
+}
+
+/// Most recently updated jcode thread whose working dir is `path`.
+fn latest_thread_in(path: &Path) -> Option<String> {
+    latest_thread(&crate::workspace::threads::threads_for_project(path))
+}
+
+fn latest_thread(threads: &[crate::workspace::threads::ThreadInfo]) -> Option<String> {
+    threads.iter().filter(|t| !t.id.is_empty()).max_by_key(|t| t.updated).map(|t| t.id.clone())
+}
+
 pub fn folder_name(p: &Path) -> String {
     p.file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -1022,7 +1040,8 @@ impl Workspace {
         }
     }
 
-    /// Make `path` the active project and open a new jcode tab in it.
+    /// Make `path` the active project and pick up where it was left off: focus a tab already
+    /// open in it, else resume its most recent jcode thread, else open a new jcode tab.
     pub fn open_project(
         &mut self,
         path: PathBuf,
@@ -1039,7 +1058,27 @@ impl Workspace {
         }
         self.projects.store.touch(&path);
         self.projects.save_async();
-        self.spawn_defaults.cwd = Some(path);
+        self.spawn_defaults.cwd = Some(path.clone());
+
+        // A terminal already running in this project (launched there or resumed there).
+        let open = self.tabs.iter().enumerate().find_map(|(idx, tab)| {
+            let pid = self.panes.keys().copied().filter(|pid| tab.root.contains(*pid)).find(|pid| {
+                matches!(self.panes.get(pid).map(|p| &p.kind), Some(PaneKind::Terminal(_)))
+                    && pane_project_dir(*pid).is_some_and(|d| same_path(&d, &path))
+            })?;
+            Some((idx, pid))
+        });
+        if let Some((idx, pid)) = open {
+            self.select_tab(idx);
+            self.tabs[idx].focused_pane = pid;
+            return;
+        }
+
+        if let Some(last) = latest_thread_in(&path) {
+            if self.open_thread(&last, config, *window_size, window_id, proxy) {
+                return;
+            }
+        }
         match self.spawn_default_pane(config, *window_size, window_id, proxy) {
             Ok(pane) => self.add_tab(pane),
             Err(err) => self.projects.flash(format!("Spawn failed: {err}")),
@@ -1180,6 +1219,14 @@ impl Workspace {
 mod tests {
     use super::*;
 
+    #[test]
+    fn reopening_a_project_resumes_its_latest_thread() {
+        use crate::workspace::threads::ThreadInfo;
+        let t = |id: &str, updated| ThreadInfo { id: id.into(), updated, ..Default::default() };
+        assert_eq!(latest_thread(&[]), None);
+        assert_eq!(latest_thread(&[t("old", 10), t("new", 30), t("mid", 20)]).as_deref(), Some("new"));
+        assert_eq!(latest_thread(&[t("", 99), t("a", 1)]).as_deref(), Some("a"));
+    }
     #[test]
     fn extracts_json_strings_with_escapes() {
         let s = r#"{"id":"abc","title":"Repo F:\\jcode+ \"x\"","messages":[{"content":"{\"working_dir\":\"nope\"}"}],"working_dir":"F:\\jcode+","short_name":"fox"}"#;
