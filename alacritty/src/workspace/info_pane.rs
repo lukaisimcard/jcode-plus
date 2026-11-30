@@ -538,6 +538,8 @@ impl InfoPane {
             crate::workspace::ext_views::hints(self.kind).to_string()
         } else if self.kind == InfoKind::Customize {
             "Click or Enter to apply  \u{00b7}  k switch view".to_string()
+        } else if self.kind == InfoKind::Graphics {
+            "Enter copies the image  \u{00b7}  Alt+O opens it in the viewer  \u{00b7}  k view".to_string()
         } else {
             format!(
                 "Sorted by {} {}  \u{00b7}  k view  s column  r order  Enter open",

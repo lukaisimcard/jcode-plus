@@ -534,6 +534,11 @@ impl Workspace {
                 self.ext_compact_focused();
             },
             Action::CopyImage => self.copy_image_action(window_size, window_id, proxy),
+            Action::CopyLastCodeBlock => self.copy_last_code_block_action(window_id, proxy),
+            Action::CopyCodeBlockAtMouse => {
+                self.copy_code_block_at_mouse_action(window_size, window_id, proxy)
+            },
+            Action::OpenImage => self.open_image_action(window_size, window_id, proxy),
             Action::JumpToFinished => {
                 if !self.jump_to_finished() {
                     let msg = "No finished jcode turns waiting".to_string();

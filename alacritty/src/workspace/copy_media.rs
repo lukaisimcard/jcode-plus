@@ -237,6 +237,62 @@ fn set_clipboard_image(_dib: &[u8], _png: Option<&[u8]>) -> Result<(), String> {
     Err("image clipboard is only supported on Windows".into())
 }
 
+/// Write `img` as PNG to the media cache and return its path.
+pub fn save_png(img: &ImageCopy) -> Result<PathBuf, String> {
+    let png = encode_png(img.width, img.height, &img.rgba)
+        .ok_or_else(|| "could not encode PNG".to_string())?;
+    let path = cache_path(img);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
+    }
+    std::fs::write(&path, png).map_err(|e| format!("could not write {}: {e}", path.display()))?;
+    Ok(path)
+}
+
+/// Open `path` with the default OS handler (ShellExecuteW "open").
+#[cfg(windows)]
+pub fn open_with_os(path: &std::path::Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let verb: Vec<u16> = "open\0".encode_utf16().collect();
+    let res = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            wide.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    // Values <= 32 are errors (see ShellExecuteW docs).
+    if res as isize > 32 { Ok(()) } else { Err(format!("no viewer could open it (code {})", res as isize)) }
+}
+
+#[cfg(not(windows))]
+pub fn open_with_os(_path: &std::path::Path) -> Result<(), String> {
+    Err("opening images is only supported on Windows".into())
+}
+
+/// Save as PNG and open in the OS viewer on a worker thread; reports the outcome as a toast.
+pub fn spawn_open(img: ImageCopy, window_id: WindowId, proxy: EventLoopProxy<Event>) {
+    let spawned = std::thread::Builder::new().name("open-media".into()).spawn(move || {
+        let msg = match save_png(&img).and_then(|path| open_with_os(&path).map(|_| path)) {
+            Ok(path) => format!("Opened image #{} ({})", img.id, path.display()),
+            Err(err) => format!("Could not open image #{}: {err}", img.id),
+        };
+        log::info!("open-media: {msg}");
+        let _ = proxy.send_event(Event::new(EventType::WorkspaceToast(Some(msg)), window_id));
+    });
+    if let Err(err) = spawned {
+        log::warn!("open-media: could not start worker: {err}");
+    }
+}
+
 /// Copy on a worker thread and report the outcome as a toast in `window_id`.
 pub fn spawn_copy(img: ImageCopy, window_id: WindowId, proxy: EventLoopProxy<Event>) {
     let spawned = std::thread::Builder::new().name("copy-media".into()).spawn(move || {
@@ -308,6 +364,34 @@ impl Workspace {
             PaneKind::Terminal(tp) => tp.terminal.lock().graphics().image(id).map(ImageCopy::from),
             PaneKind::Info(_) => None,
         })
+    }
+
+    /// `OpenImage` keybind: the selected row in the Images view, else the hovered (or newest)
+    /// inline image, saved as PNG and opened in the OS viewer.
+    pub fn open_image_action(
+        &mut self,
+        window_size: &SizeInfo,
+        window_id: WindowId,
+        proxy: &EventLoopProxy<Event>,
+    ) {
+        let selected = match self.active_pane().map(|p| &p.kind) {
+            Some(PaneKind::Info(info)) => info
+                .selected_payload()
+                .and_then(|p| p.strip_prefix("image:"))
+                .and_then(|id| id.parse::<u32>().ok()),
+            _ => None,
+        };
+        let img = match selected {
+            Some(id) => self.image_by_id(id),
+            None => self.image_for_copy(window_size),
+        };
+        match img {
+            Some(img) => spawn_open(img, window_id, proxy.clone()),
+            None => {
+                let msg = "No inline image on screen to open".to_string();
+                let _ = proxy.send_event(Event::new(EventType::WorkspaceToast(Some(msg)), window_id));
+            },
+        }
     }
 
     /// `CopyImage` keybind: copy the hovered (or newest) inline image.
@@ -390,6 +474,16 @@ mod tests {
         assert_eq!(&dib[132..140], &[0, 0, 255, 255, 0, 255, 0, 255]);
         assert!(rgba_to_dibv5(2, 2, &rgba[..15]).is_none());
         assert!(rgba_to_dibv5(0, 2, &rgba).is_none());
+    }
+
+    #[cfg(feature = "png")]
+    #[test]
+    fn save_png_writes_cache_file() {
+        let img = ImageCopy { id: 900_001, width: 1, height: 1, rgba: Arc::new(vec![1, 2, 3, 4]) };
+        let path = save_png(&img).unwrap();
+        assert!(path.ends_with("image-900001-1x1.png"));
+        assert!(std::fs::metadata(&path).unwrap().len() > 8);
+        let _ = std::fs::remove_file(path);
     }
 
     #[cfg(feature = "png")]

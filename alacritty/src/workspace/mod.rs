@@ -35,6 +35,7 @@ use crate::workspace::theme::StudioProfile;
 
 pub mod chrome;
 pub mod agent_notify;
+pub mod code_blocks;
 pub mod copy_media;
 pub mod dropdown;
 pub mod effort_picker;
@@ -351,6 +352,8 @@ pub struct Workspace {
     pub last_dividers: Vec<DividerRect>,
     pub last_pane_rects: Vec<(PaneId, PaneRect)>,
     pane_header_hits: Vec<PaneHeaderHitZone>,
+    /// "copy" badges on visible jcode code block / diff headers (rebuilt every frame).
+    pub code_badges: Vec<code_blocks::CodeBadge>,
     pub dragging_divider: Option<PaneId>,
     pub alt_scroll_locked: bool,
     /// Defaults applied to every new jcode pane (selected project folder, model, provider).
@@ -437,6 +440,7 @@ impl Workspace {
             last_dividers: Vec::new(),
             last_pane_rects: Vec::new(),
             pane_header_hits: Vec::new(),
+            code_badges: Vec::new(),
             dragging_divider: None,
             alt_scroll_locked: false,
             spawn_defaults: model_picker::spawn_defaults_from_profile(),
@@ -484,6 +488,7 @@ impl Workspace {
             last_dividers: Vec::new(),
             last_pane_rects: Vec::new(),
             pane_header_hits: Vec::new(),
+            code_badges: Vec::new(),
             dragging_divider: None,
             alt_scroll_locked: false,
             spawn_defaults: payload.spawn_defaults,
@@ -1502,6 +1507,7 @@ impl Workspace {
 
         self.build_model_popup(window_size, &pal, &mut overlay);
         self.build_stopq_overlay(window_size, &pal, &mut overlay);
+        self.build_code_badges(window_size, &pal, &mut overlay);
         self.build_tab_drag_overlay(win_w, win_h, cw, ch, &pal, &mut overlay);
         self.build_cheat_sheet(win_w, win_h, cw, ch, &pal, &mut overlay);
         self.build_save_toast(win_w, win_h, cw, ch, &pal, &mut overlay);
@@ -1785,6 +1791,9 @@ impl Workspace {
             return WorkspaceInputResult::Consumed;
         }
         if self.sidebar_press(px, py, window_size) {
+        if self.code_badge_click(px, py, window_id, proxy) {
+            return WorkspaceInputResult::Consumed;
+        }
             return WorkspaceInputResult::Consumed;
         }
 
@@ -2042,6 +2051,12 @@ impl Workspace {
                 self.hover_dirty = true;
             }
             let in_chrome = |p: Option<(f32, f32)>, ws: &Self| {
+            let badge_hit = |p: Option<(f32, f32)>| {
+                p.and_then(|(x, y)| self.code_badges.iter().position(|b| b.rect.contains(x, y)))
+            };
+            if badge_hit(prev_hover) != badge_hit(Some((px, py))) {
+                self.hover_dirty = true;
+            }
                 p.is_some_and(|(x, y)| ws.point_in_chrome(x, y, window_size))
             };
             let now_in = in_chrome(Some((px, py)), self);

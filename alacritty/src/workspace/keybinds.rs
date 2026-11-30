@@ -357,6 +357,9 @@ pub enum Action {
     CopyImage,
     JumpToFinished,
     ToggleAgentNotify,
+    CopyLastCodeBlock,
+    CopyCodeBlockAtMouse,
+    OpenImage,
 }
 
 pub struct ActionSpec {
@@ -426,6 +429,9 @@ pub static ACTIONS: &[ActionSpec] = &[
     spec(A::CopyImage, "copy_image", "Copy inline image (hovered or newest)", C::View, &["Ctrl+Shift+Y"]),
     spec(A::JumpToFinished, "jump_to_finished", "Jump to last finished jcode pane", C::Agent, &["Ctrl+Alt+J"]),
     spec(A::ToggleAgentNotify, "toggle_agent_notify", "Toggle agent finish notifications", C::Agent, &["Ctrl+Shift+N"]),
+    spec(A::CopyLastCodeBlock, "copy_last_code_block", "Copy last code block or diff (raw)", C::View, &["Alt+Y"]),
+    spec(A::CopyCodeBlockAtMouse, "copy_code_block_at_mouse", "Copy code block or diff under mouse", C::View, &["Alt+Shift+Y"]),
+    spec(A::OpenImage, "open_image", "Open inline image in viewer", C::View, &["Alt+O"]),
 ];
 
 /// Built-in terminal bindings (Alacritty config, not rebindable here). Shown in the cheat
