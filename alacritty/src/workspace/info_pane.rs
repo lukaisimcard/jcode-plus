@@ -365,6 +365,8 @@ impl InfoPane {
                     ("Restore Workspace on Launch", on_off(p.restore_workspace).to_string(), "Reopen saved windows, tabs, splits and threads at startup", "custom:restore_toggle"),
                     ("Save Workspace Now", "workspace.json".to_string(), "Save all windows, tabs, splits and thread ids (autosaves too)", "custom:save_workspace"),
                     ("Restore Last Workspace", "workspace.json".to_string(), "Reopen saved windows whose threads are not open", "custom:restore_workspace"),
+                    ("Automatic Updates", on_off(p.auto_update).to_string(), "Download new jcode+ releases in the background and install them when jcode+ quits", "update:auto"),
+                    ("Check for Updates", crate::updater::status_label(), "Click to check now. A ready update installs on Restart (workspace is restored)", "update:check"),
                 ];
                 for (setting, value, desc, action) in items {
                     self.rows.push(InfoRow {

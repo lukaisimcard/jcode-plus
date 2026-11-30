@@ -43,6 +43,28 @@ impl Processor {
                 };
                 self.toast(from, msg);
             },
+            EventType::UpdateStatus => {
+                for win in self.windows.values_mut() {
+                    win.dirty = true;
+                    if win.display.window.has_frame {
+                        win.display.window.request_redraw();
+                    }
+                }
+            },
+            EventType::ApplyUpdate => {
+                if crate::updater::request_restart() {
+                    // Save synchronously: the relaunched jcode+ restores this workspace.
+                    if self.windows.values().any(|w| !w.workspace.tabs.is_empty()) {
+                        let snap = store::collect(self.windows.iter(), None);
+                        if let Some(path) = store::file_path() {
+                            if let Err(err) = store::write_atomic(&path, &snap) {
+                                error!("workspace save before update failed: {err}");
+                            }
+                        }
+                    }
+                    event_loop.exit();
+                }
+            },
             EventType::WorkspaceToast(msg) => {
                 let id = window_id?;
                 let win = self.windows.get_mut(&id)?;

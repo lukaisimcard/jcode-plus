@@ -18,6 +18,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DIST="$ROOT/dist"
 NAME="jcode-plus"
 mkdir -p "$DIST"
+# Baked into the binary so the auto-updater knows which release it is.
+export JCODE_PLUS_VERSION="$VERSION"
 
 copy_docs() {
     cp "$ROOT/README.md" "$ROOT/LICENSE-APACHE" "$ROOT/LICENSE-MIT" "$1/"

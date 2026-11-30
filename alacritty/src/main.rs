@@ -47,6 +47,7 @@ mod polling;
 mod renderer;
 mod scheduler;
 mod string;
+mod updater;
 mod window_context;
 mod workspace;
 
@@ -236,6 +237,9 @@ fn alacritty(mut options: Options) -> Result<(), Box<dyn Error>> {
     unsafe {
         FreeConsole();
     }
+
+    // Hand a downloaded update to the helper that installs it once this process exits.
+    updater::finish();
 
     info!("Goodbye");
 

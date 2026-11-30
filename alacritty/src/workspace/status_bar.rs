@@ -23,6 +23,8 @@ pub enum StatusBarHit {
     OpenSettings,
     OpenTokens,
     Dictate,
+    /// Auto-updater pill: restart into a downloaded update, or open the release page.
+    Update,
 }
 
 /// Per-frame inputs for [`StatusBarLayout::build`].
@@ -50,6 +52,8 @@ pub struct StatusBarParams<'a> {
     pub mouse_capture: Option<bool>,
     /// Voice prompting: `Some(active)` shows the mic button (click toggles), None hides it.
     pub dictating: Option<bool>,
+    /// Auto-updater pill label (`Restart to update 0.1.2`), None hides it.
+    pub update: Option<&'a str>,
 }
 
 #[derive(Clone, Debug)]
@@ -133,7 +137,9 @@ impl StatusBarLayout {
             Some(false) => ("\u{1f3a4} Dictate".to_string(), pal.text_muted),
             None => (String::new(), pal.text_muted),
         };
-        let buttons: [(&str, StatusBarHit, Rgb); 5] = [
+        let update_label = p.update.unwrap_or_default();
+        let buttons: [(&str, StatusBarHit, Rgb); 6] = [
+            (update_label, StatusBarHit::Update, pal.success),
             (&save_label, StatusBarHit::SaveStudio, save_fg),
             (&settings_label, StatusBarHit::OpenSettings, pal.text_muted),
             (&theme_label, StatusBarHit::CycleTheme, pal.text_muted),
@@ -288,6 +294,7 @@ mod tests {
             context: Some(("ctx 98.3k/400k 25%", Some(0.25))),
             mouse_capture: Some(true),
             dictating: None,
+            update: None,
         };
         bar.build(&params, &pal, &mut rects, &mut text);
         assert!(text.iter().any(|t| t.text == "F:\\jcode+"));
@@ -337,9 +344,12 @@ mod tests {
             context: None,
             mouse_capture: Some(false),
             dictating: Some(false),
+            update: Some("\u{2191} Restart to update 0.1.2"),
         };
         bar.build(&params, &pal, &mut rects, &mut text);
         assert!(text.iter().any(|t| t.text == "Mouse: select"));
+        assert!(text.iter().any(|t| t.text == "\u{2191} Restart to update 0.1.2"));
+        assert!(bar.zones.iter().any(|z| z.hit == StatusBarHit::Update));
         let zone = bar.zones.iter().find(|z| z.hit == StatusBarHit::ToggleAltWheel).unwrap();
         let (x, y) = (zone.rect.x + 2.0, zone.rect.y + 2.0);
         assert_eq!(bar.hit_test(x, y), Some(StatusBarHit::ToggleAltWheel));

@@ -115,6 +115,10 @@ impl Processor {
         let scheduler = Scheduler::new(proxy.clone());
         let initial_window_options = Some(cli_options.window_options.clone());
         let restore_preload = Some(crate::workspace::session_store::preload());
+        crate::updater::start(
+            proxy.clone(),
+            crate::workspace::theme::StudioProfile::load_or_default().auto_update,
+        );
 
         // Disable all device events, since we don't care about them.
         event_loop.listen_device_events(DeviceEvents::Never);
@@ -847,6 +851,10 @@ pub enum EventType {
     },
     /// Show (or with `None` clear) a window's save/restore toast.
     WorkspaceToast(Option<String>),
+    /// The auto-updater state changed: redraw every window.
+    UpdateStatus,
+    /// "Restart to update": save the workspace, quit and install the downloaded update.
+    ApplyUpdate,
     #[cfg(unix)]
     IpcConfig(IpcConfig),
     #[cfg(unix)]
@@ -2290,6 +2298,8 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
                 | EventType::SaveWorkspace { .. }
                 | EventType::RestoreWorkspace { .. }
                 | EventType::WorkspaceToast(_)
+                | EventType::UpdateStatus
+                | EventType::ApplyUpdate
                 | EventType::Frame => (),
             },
             WinitEvent::WindowEvent { event, .. } => {

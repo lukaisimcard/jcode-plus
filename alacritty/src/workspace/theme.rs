@@ -624,6 +624,8 @@ pub struct StudioProfile {
     pub keybinds: crate::workspace::keybinds::Overrides,
     /// Reopen the saved workspace (windows, tabs, splits, jcode threads) on launch.
     pub restore_workspace: bool,
+    /// Download new jcode+ releases in the background and install them on quit/restart.
+    pub auto_update: bool,
     /// Notify (OS toast / in-window toast, urgency hint, unread dot) when a jcode turn of
     /// 10s or more finishes while its pane is not being watched.
     pub agent_notify: bool,
@@ -661,6 +663,7 @@ impl Default for StudioProfile {
             icons: crate::workspace::icons::IconStyle::Symbols,
             keybinds: Default::default(),
             restore_workspace: true,
+            auto_update: true,
             agent_notify: true,
             voice: Default::default(),
             theme_name: None,

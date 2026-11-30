@@ -127,6 +127,21 @@ All platforms need a GPU with OpenGL 3.3. jcode+ looks for `jcode` on your `PATH
 started from the Dock or an app launcher, in `~/.local/bin`, `~/.cargo/bin`, `~/.jcode/bin`,
 `/opt/homebrew/bin` and `/usr/local/bin`.
 
+### Updates
+
+From 0.1.2 on, jcode+ updates itself. Shortly after launch (then every 6 hours) it checks the
+latest GitHub release and, when there is a newer one, downloads it in the background and checks
+its SHA-256. A **Restart to update** pill then shows in the status bar. Click it to install right
+away: jcode+ saves your workspace, installs and reopens with the same tabs and threads.
+Otherwise the update installs the next time you quit.
+
+This works for the Windows installer and portable zip, the macOS app and the Linux tarball. A
+`.deb` install only shows that a new version is available, so you install the new `.deb`
+yourself. **Settings > Automatic Updates** turns the background check off, and
+**Check for Updates** checks right away. Downloads and an `update.log` are kept in
+`%LOCALAPPDATA%\jcode-plus\updates` (`~/Library/Application Support/jcode-plus/updates` on
+macOS, `~/.local/share/jcode-plus/updates` on Linux).
+
 ## Build from source
 
 ```powershell

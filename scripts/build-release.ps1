@@ -2,15 +2,19 @@
 # Without conpty.dll + OpenConsole.exe beside jcode-plus.exe, inline images and Mermaid
 # diagrams do not render (the ConPTY shipped with Windows strips Kitty graphics sequences).
 #
-# Usage: powershell -ExecutionPolicy Bypass -File scripts\build-release.ps1 [-Toolchain gnu|msvc] [-Out dir]
+# Usage: powershell -ExecutionPolicy Bypass -File scripts\build-release.ps1 [-Toolchain gnu|msvc] [-Out dir] [-Version x.y.z]
+# -Version is baked into the binary (JCODE_PLUS_VERSION) so the auto-updater knows which release
+# it is; builds without it are development builds that never update themselves.
 param(
     [ValidateSet("gnu", "msvc")]
     [string]$Toolchain = "gnu",
     [string]$Out = "",
     # Cargo target dir (default target-gnu / target); use another one while jcode+ is running.
-    [string]$TargetDir = ""
+    [string]$TargetDir = "",
+    [string]$Version = ""
 )
 $ErrorActionPreference = "Stop"
+if ($Version) { $env:JCODE_PLUS_VERSION = $Version.TrimStart('v') } else { Remove-Item Env:JCODE_PLUS_VERSION -ErrorAction SilentlyContinue }
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 try {

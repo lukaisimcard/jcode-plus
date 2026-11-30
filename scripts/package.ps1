@@ -22,10 +22,11 @@ New-Item -ItemType Directory -Force $stage | Out-Null
 if ($SkipBuild) {
     $target = if ($TargetDir) { $TargetDir } elseif ($Toolchain -eq "gnu") { Join-Path $root "target-gnu" } else { Join-Path $root "target" }
     $rel = Join-Path $target "release"
+    Write-Warning "-SkipBuild: the auto-updater only works if that binary was built with -Version $Version (JCODE_PLUS_VERSION)"
     Copy-Item (Join-Path $rel "jcode-plus.exe") $stage
     & (Join-Path $PSScriptRoot "fetch-conpty.ps1") -Dest @($stage)
 } else {
-    $bargs = @{ Toolchain = $Toolchain; Out = $stage }
+    $bargs = @{ Toolchain = $Toolchain; Out = $stage; Version = $Version }
     if ($TargetDir) { $bargs.TargetDir = $TargetDir }
     & (Join-Path $PSScriptRoot "build-release.ps1") @bargs
     if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw "build failed" }

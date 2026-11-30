@@ -1141,6 +1141,21 @@ impl Workspace {
                 self.open_theme_studio();
                 true
             },
+            "update:auto" => {
+                self.profile.auto_update = !self.profile.auto_update;
+                let on = self.profile.auto_update;
+                crate::updater::set_auto(on);
+                std::thread::spawn(move || {
+                    let mut on_disk = crate::workspace::theme::StudioProfile::load_or_default();
+                    on_disk.auto_update = on;
+                    let _ = on_disk.save();
+                });
+                true
+            },
+            "update:check" => {
+                crate::updater::activate();
+                true
+            },
             other if other.starts_with("voice:") => self.voice_action(other),
             other => self.session_action(other),
         }
@@ -1507,6 +1522,7 @@ impl Workspace {
                 .and_then(|d| self.git_branch.branch_for(d));
             let path_s = project_dir.as_ref().map(|d| d.display().to_string());
             let context = self.ext.meter().map(|m| (m.label(), m.frac()));
+            let update_pill = crate::updater::pill();
             let params = status_bar::StatusBarParams {
                 window_width: win_w,
                 window_height: win_h,
@@ -1523,6 +1539,7 @@ impl Workspace {
                 context: context.as_ref().map(|(l, f)| (l.as_str(), *f)),
                 mouse_capture: self.active_terminal_pane().map(|_| !self.alt_scroll_locked),
                 dictating: self.active_terminal_pane().map(|_| self.dictation.is_active()),
+                update: update_pill.as_deref(),
             };
             self.status_bar.build(
                 &params,
@@ -1982,6 +1999,10 @@ impl Workspace {
                     },
                     StatusBarHit::OpenTokens => {
                         self.open_ext_view(InfoKind::Tokens);
+                        return WorkspaceInputResult::Consumed;
+                    },
+                    StatusBarHit::Update => {
+                        crate::updater::activate();
                         return WorkspaceInputResult::Consumed;
                     },
                     StatusBarHit::Dictate => {
