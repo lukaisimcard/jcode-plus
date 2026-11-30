@@ -47,6 +47,7 @@ use crate::display::color::{List, Rgb};
 use crate::display::content::{RenderableContent, RenderableCursor};
 use crate::display::cursor::IntoRects;
 use crate::display::damage::{DamageTracker, damage_y_to_viewport_y};
+use crate::display::gpu_recovery::{GpuNotice, GpuRecovery, log_step};
 use crate::display::hint::{HintMatch, HintState};
 use crate::display::meter::Meter;
 use crate::display::window::Window;
@@ -60,6 +61,7 @@ use crate::string::{ShortenDirection, StrShortener};
 pub mod color;
 pub mod content;
 pub mod cursor;
+pub mod gpu_recovery;
 pub mod hint;
 pub mod window;
 
@@ -465,6 +467,18 @@ pub struct Display {
 
     /// Workspace chrome drawn above the terminal content.
     workspace_overlay: WorkspaceRenderOverlay,
+
+    /// GPU reset recovery policy (backoff, user notices).
+    gpu: GpuRecovery,
+    /// The GL context is lost and must be rebuilt before drawing.
+    gl_lost: bool,
+    /// `renderer` holds live GL objects; `false` after it was dropped by a failed rebuild.
+    renderer_alive: bool,
+    /// Consecutive failed buffer swaps.
+    swap_errors: u32,
+    /// Debug fault injection: simulate a context loss at this interval
+    /// (`JCODE_PLUS_GPU_FAULT_EVERY_MS`).
+    gpu_fault: Option<(Duration, Instant)>,
 }
 
 impl Display {
@@ -552,7 +566,9 @@ impl Display {
         // On Wayland we can safely ignore this call, since the window isn't visible until you
         // actually draw something into it and commit those changes.
         if !is_wayland {
-            surface.swap_buffers(&context).expect("failed to swap buffers.");
+            if let Err(err) = surface.swap_buffers(&context) {
+                log_step(&format!("initial swap_buffers failed: {err}"));
+            }
             renderer.finish();
         }
 
@@ -617,6 +633,15 @@ impl Display {
             meter: Default::default(),
             ime: Default::default(),
             workspace_overlay: Default::default(),
+            gpu: Default::default(),
+            gl_lost: false,
+            renderer_alive: true,
+            swap_errors: 0,
+            gpu_fault: std::env::var("JCODE_PLUS_GPU_FAULT_EVERY_MS")
+                .ok()
+                .and_then(|ms| ms.parse::<u64>().ok())
+                .filter(|&ms| ms > 0)
+                .map(|ms| (Duration::from_millis(ms), Instant::now())),
         })
     }
 
@@ -627,62 +652,193 @@ impl Display {
 
     pub fn make_not_current(&mut self) {
         if self.context.is_current() {
-            self.context.make_not_current_in_place().expect("failed to disable context");
+            if let Err(err) = self.context.make_not_current_in_place() {
+                log_step(&format!("make_not_current failed for {:?}: {err}", self.window.id()));
+            }
         }
     }
 
-    pub fn make_current(&mut self) {
-        let is_current = self.context.is_current();
-
-        // Attempt to make the context current if it's not.
-        let context_loss = if is_current {
-            self.renderer.was_context_reset()
-        } else {
-            match self.context.make_current(&self.surface) {
-                Err(err) if err.error_kind() == ErrorKind::ContextLost => {
-                    info!("Context lost for window {:?}", self.window.id());
-                    true
-                },
-                _ => false,
+    /// Make this window's GL context current, rebuilding it after a GPU reset / context loss.
+    ///
+    /// Returns `false` when there is no usable context this frame. The caller must then skip
+    /// all GL work and call [`Self::defer_frame`]; the PTYs keep running regardless.
+    pub fn make_current(&mut self) -> bool {
+        if let Some((every, last)) = self.gpu_fault {
+            if !self.gl_lost && last.elapsed() >= every {
+                self.gpu_fault = Some((every, Instant::now()));
+                self.mark_gl_lost("injected fault (JCODE_PLUS_GPU_FAULT_EVERY_MS)");
             }
-        };
+        }
 
-        if !context_loss {
+        if !self.gl_lost {
+            let lost = if self.context.is_current() {
+                self.renderer_alive && self.renderer.was_context_reset()
+            } else {
+                match self.context.make_current(&self.surface) {
+                    Ok(()) => false,
+                    Err(err) => {
+                        let kind = err.error_kind();
+                        self.mark_gl_lost(&format!("make_current failed ({kind:?}): {err}"));
+                        true
+                    },
+                }
+            };
+            if !lost && self.renderer_alive {
+                return true;
+            }
+            self.mark_gl_lost("GPU reset reported by the driver");
+        }
+
+        self.try_recover()
+    }
+
+    /// Whether GL is unusable and a rebuild is pending.
+    pub fn gl_pending(&self) -> bool {
+        self.gl_lost || !self.renderer_alive
+    }
+
+    /// Take the user-visible GPU recovery notice, if any.
+    pub fn take_gpu_notice(&mut self) -> Option<GpuNotice> {
+        self.gpu.take_notice()
+    }
+
+    /// Start a loss streak entry (no-op if already lost).
+    fn mark_gl_lost(&mut self, why: &str) {
+        if self.gl_lost {
             return;
         }
-
-        let gl_display = self.context.display();
-        let gl_config = self.context.config();
-        let raw_window_handle = Some(self.window.raw_window_handle());
-        let context = platform::create_gl_context(&gl_display, &gl_config, raw_window_handle)
-            .expect("failed to recreate context.");
-
-        // Drop the old context and renderer.
-        unsafe {
-            ManuallyDrop::drop(&mut self.renderer);
-            ManuallyDrop::drop(&mut self.context);
-        }
-
-        // Activate new context.
-        let context = context.treat_as_possibly_current();
-        self.context = ManuallyDrop::new(context);
-        self.context.make_current(&self.surface).expect("failed to reativate context after reset.");
-
-        // Recreate renderer.
-        let renderer = Renderer::new(&self.context, self.renderer_preference)
-            .expect("failed to recreate renderer after reset");
-        self.renderer = ManuallyDrop::new(renderer);
-
-        // Resize the renderer.
-        self.renderer.resize(&self.size_info);
-
-        self.reset_glyph_cache();
+        self.gl_lost = true;
+        let delay = self.gpu.record_failure(Instant::now(), why);
+        log_step(&format!(
+            "window {:?}: context lost ({why}); failure #{}, next rebuild in {delay:?}",
+            self.window.id(),
+            self.gpu.failures(),
+        ));
         self.damage_tracker.frame().mark_fully_damaged();
-
-        debug!("Recovered window {:?} from gpu reset", self.window.id());
+        self.damage_tracker.next_frame().mark_fully_damaged();
     }
 
-    fn swap_buffers(&self) {
+    /// Rebuild GL if the backoff allows it. Returns `true` when the context is usable again.
+    fn try_recover(&mut self) -> bool {
+        let now = Instant::now();
+        if !self.gpu.can_attempt(now) {
+            return false;
+        }
+
+        let id = self.window.id();
+        log_step(&format!("window {id:?}: rebuilding GL (attempt after {} failures)", self.gpu.failures()));
+        match self.rebuild_gl() {
+            Ok(()) => {
+                self.gl_lost = false;
+                self.swap_errors = 0;
+                log_step(&format!("window {id:?}: recovered from GPU reset"));
+                true
+            },
+            Err(err) => {
+                let delay = self.gpu.record_failure(now, &err);
+                log_step(&format!(
+                    "window {id:?}: rebuild failed: {err}; failure #{}, retry in {delay:?}",
+                    self.gpu.failures(),
+                ));
+                false
+            },
+        }
+    }
+
+    /// Recreate the GL context (and the surface if needed), renderer and glyph caches.
+    fn rebuild_gl(&mut self) -> Result<(), String> {
+        let gl_display = self.context.display();
+        let gl_config = self.context.config();
+        let raw_window_handle = self.window.raw_window_handle();
+
+        // Delete the old renderer's objects in *its own* context (no-ops if that context is
+        // really lost). If it can't be made current, leak them rather than deleting names in
+        // whatever context is current (another window's, or the fresh one).
+        if self.renderer_alive {
+            if self.context.is_current() || self.context.make_current(&self.surface).is_ok() {
+                log_step("dropping old renderer");
+                unsafe { ManuallyDrop::drop(&mut self.renderer) };
+            } else {
+                log_step("old context unusable; leaking old renderer");
+            }
+            self.renderer_alive = false;
+        }
+
+        // Release the dead context from this thread; errors are expected on a lost context.
+        if self.context.is_current() {
+            if let Err(err) = self.context.make_not_current_in_place() {
+                log_step(&format!("releasing lost context failed (ignored): {err}"));
+            }
+        }
+
+        log_step("creating GL context");
+        let context = platform::create_gl_context(&gl_display, &gl_config, Some(raw_window_handle))
+            .map_err(|err| format!("create context: {err}"))?
+            .treat_as_possibly_current();
+
+        let mut new_surface = None;
+        if let Err(err) = context.make_current(&self.surface) {
+            log_step(&format!("existing surface unusable ({err}), creating GL surface"));
+            let surface = platform::create_gl_surface_for(
+                &gl_display,
+                &gl_config,
+                self.window.inner_size(),
+                raw_window_handle,
+            )
+            .map_err(|err| format!("create surface: {err}"))?;
+            context.make_current(&surface).map_err(|err| format!("make_current: {err}"))?;
+            new_surface = Some(surface);
+        }
+
+        // Renderer init checks glGetError: start from a clean error queue.
+        for _ in 0..32 {
+            if unsafe { crate::gl::GetError() } == crate::gl::NO_ERROR {
+                break;
+            }
+        }
+
+        log_step("creating renderer");
+        let renderer = Renderer::new(&context, self.renderer_preference)
+            .map_err(|err| format!("create renderer: {err}"))?;
+
+        unsafe { ManuallyDrop::drop(&mut self.context) };
+        self.context = ManuallyDrop::new(context);
+        if let Some(surface) = new_surface {
+            unsafe { ManuallyDrop::drop(&mut self.surface) };
+            self.surface = ManuallyDrop::new(surface);
+        }
+        self.renderer = ManuallyDrop::new(renderer);
+        self.renderer_alive = true;
+
+        if let Err(err) = self.surface.set_swap_interval(&self.context, SwapInterval::DontWait) {
+            info!("Failed to disable vsync: {err}");
+        }
+
+        self.renderer.resize(&self.size_info);
+        log_step("reloading glyph caches");
+        self.reset_glyph_cache();
+        self.damage_tracker.frame().mark_fully_damaged();
+        self.damage_tracker.next_frame().mark_fully_damaged();
+        Ok(())
+    }
+
+    /// Skip this frame (no usable GL context) and schedule a retry when the backoff allows.
+    pub fn defer_frame(&mut self, scheduler: &mut Scheduler) {
+        self.damage_tracker.frame().mark_fully_damaged();
+        let delay = self
+            .gpu
+            .retry_in(Instant::now())
+            .unwrap_or_default()
+            .max(Duration::from_millis(16));
+        let window_id = self.window.id();
+        let timer_id = TimerId::new(Topic::Frame, window_id);
+        scheduler.unschedule(timer_id);
+        // Wakeups only draw with a frame available: this throttles redraw attempts to the timer.
+        self.window.has_frame = false;
+        scheduler.schedule(Event::new(EventType::Frame, window_id), delay, false, timer_id);
+    }
+
+    fn swap_buffers(&mut self) {
         #[allow(clippy::single_match)]
         let res = match (self.surface.deref(), &self.context.deref()) {
             #[cfg(not(any(target_os = "macos", windows)))]
@@ -695,8 +851,20 @@ impl Display {
             },
             (surface, context) => surface.swap_buffers(context),
         };
-        if let Err(err) = res {
-            debug!("error calling swap_buffers: {err}");
+        match res {
+            Ok(()) => {
+                self.swap_errors = 0;
+                self.gpu.record_healthy(Instant::now());
+            },
+            Err(err) => {
+                self.swap_errors += 1;
+                log_step(&format!("swap_buffers failed (#{}): {err}", self.swap_errors));
+                if err.error_kind() == ErrorKind::ContextLost
+                    || self.swap_errors >= gpu_recovery::SWAP_ERRORS_AS_LOSS
+                {
+                    self.mark_gl_lost(&format!("swap_buffers: {err}"));
+                }
+            },
         }
     }
 
@@ -862,7 +1030,11 @@ impl Display {
         }
 
         // Ensure we're modifying the correct OpenGL context.
-        self.make_current();
+        if !self.make_current() {
+            // Re-apply once GL is back (a rebuild resizes and reloads glyphs anyway).
+            self.pending_renderer_update = Some(renderer_update);
+            return;
+        }
 
         if renderer_update.clear_font_cache {
             self.reset_glyph_cache();
@@ -945,7 +1117,10 @@ impl Display {
         self.damage_tracker.damage_selection(selection_range, display_offset);
 
         // Make sure this window's OpenGL context is active.
-        self.make_current();
+        if !self.make_current() {
+            self.defer_frame(scheduler);
+            return;
+        }
 
         self.renderer.clear(background_color, config.window_opacity());
         let mut lines = RenderLines::new();
@@ -1287,7 +1462,10 @@ impl Display {
         config: &UiConfig,
         search_state: &mut SearchState,
     ) {
-        self.make_current();
+        if !self.make_current() {
+            self.defer_frame(scheduler);
+            return;
+        }
 
         let window_size = self.size_info;
         let background = config.colors.primary.background;
@@ -1837,9 +2015,16 @@ impl Drop for Display {
     fn drop(&mut self) {
         // Switch OpenGL context before dropping, otherwise objects (like programs) from other
         // contexts might be deleted when dropping renderer.
-        self.make_current();
+        // Never rebuild here: after a GPU reset the old renderer's objects died with their
+        // context, and deleting them with another window's context current would corrupt it.
+        let current = !self.gl_lost
+            && (self.context.is_current() || self.context.make_current(&self.surface).is_ok());
         unsafe {
-            ManuallyDrop::drop(&mut self.renderer);
+            if self.renderer_alive && current {
+                ManuallyDrop::drop(&mut self.renderer);
+            } else if self.renderer_alive {
+                log_step("window closed with a lost GL context; leaking its renderer");
+            }
             ManuallyDrop::drop(&mut self.context);
             ManuallyDrop::drop(&mut self.surface);
         }

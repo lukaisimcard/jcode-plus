@@ -21,7 +21,7 @@ pub fn crash_log_path() -> std::path::PathBuf {
     base.join("jcode-plus").join("crash.log")
 }
 
-fn append_crash_log(msg: &str, recovered: bool) {
+fn open_crash_log() -> Option<std::fs::File> {
     let path = crash_log_path();
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -30,10 +30,23 @@ fn append_crash_log(msg: &str, recovered: bool) {
     if std::fs::metadata(&path).is_ok_and(|m| m.len() > 1 << 20) {
         let _ = std::fs::remove_file(&path);
     }
-    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-        let secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
+    std::fs::OpenOptions::new().create(true).append(true).open(&path).ok()
+}
+
+fn unix_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Append a one-line event (no backtrace) to the crash log, e.g. a GPU reset being recovered.
+pub fn note(msg: &str) {
+    if let Some(mut file) = open_crash_log() {
+        let _ = writeln!(file, "--- unix={} pid={} {msg}", unix_secs(), std::process::id());
+    }
+}
+
+fn append_crash_log(msg: &str, recovered: bool) {
+    if let Some(mut file) = open_crash_log() {
+        let secs = unix_secs();
         let backtrace = std::backtrace::Backtrace::force_capture();
         let kind = if recovered { "recovered" } else { "fatal" };
         let _ = writeln!(

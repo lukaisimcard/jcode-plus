@@ -7,7 +7,7 @@ use glutin::context::{
     ContextApi, ContextAttributesBuilder, GlProfile, NotCurrentContext, Robustness, Version,
 };
 use glutin::display::{Display, DisplayApiPreference, DisplayFeatures, GetGlDisplay};
-use glutin::error::Result as GlutinResult;
+use glutin::error::{ErrorKind, Result as GlutinResult};
 use glutin::prelude::*;
 use glutin::surface::{Surface, SurfaceAttributesBuilder, WindowSurface};
 use log::{LevelFilter, debug};
@@ -27,10 +27,13 @@ pub fn create_gl_display(
     let preference = DisplayApiPreference::Cgl;
 
     #[cfg(windows)]
-    let preference = if _prefer_egl {
-        DisplayApiPreference::EglThenWgl(Some(_raw_window_handle.unwrap()))
-    } else {
-        DisplayApiPreference::WglThenEgl(Some(_raw_window_handle.unwrap()))
+    let preference = {
+        let handle = _raw_window_handle.ok_or(ErrorKind::BadNativeWindow)?;
+        if _prefer_egl {
+            DisplayApiPreference::EglThenWgl(Some(handle))
+        } else {
+            DisplayApiPreference::WglThenEgl(Some(handle))
+        }
     };
 
     #[cfg(all(feature = "x11", not(any(target_os = "macos", windows))))]
@@ -144,7 +147,7 @@ pub fn create_gl_context(
     }
 
     // If no context was built successfully, return an error for the most permissive one.
-    Err(error.unwrap())
+    Err(error.unwrap_or_else(|| ErrorKind::NotSupported("no OpenGL context API to try").into()))
 }
 
 pub fn create_gl_surface(
@@ -152,17 +155,25 @@ pub fn create_gl_surface(
     size: PhysicalSize<u32>,
     raw_window_handle: RawWindowHandle,
 ) -> GlutinResult<Surface<WindowSurface>> {
-    // Get the display and the config used to create that context.
-    let gl_display = gl_context.display();
-    let gl_config = gl_context.config();
+    create_gl_surface_for(&gl_context.display(), &gl_context.config(), size, raw_window_handle)
+}
 
+/// Create a window surface from a display and config, e.g. to rebuild after a GPU reset.
+///
+/// A zero-sized window (minimized, or mid-resize) gets a 1px surface instead of a panic.
+pub fn create_gl_surface_for(
+    gl_display: &Display,
+    gl_config: &Config,
+    size: PhysicalSize<u32>,
+    raw_window_handle: RawWindowHandle,
+) -> GlutinResult<Surface<WindowSurface>> {
     let surface_attributes =
         SurfaceAttributesBuilder::<WindowSurface>::new().with_srgb(Some(false)).build(
             raw_window_handle,
-            NonZeroU32::new(size.width).unwrap(),
-            NonZeroU32::new(size.height).unwrap(),
+            NonZeroU32::new(size.width).unwrap_or(NonZeroU32::MIN),
+            NonZeroU32::new(size.height).unwrap_or(NonZeroU32::MIN),
         );
 
     // Create the GL surface to draw into.
-    unsafe { gl_display.create_window_surface(&gl_config, &surface_attributes) }
+    unsafe { gl_display.create_window_surface(gl_config, &surface_attributes) }
 }

@@ -487,6 +487,7 @@ impl WindowContext {
                         &self.config,
                         &mut tp.search_state,
                     );
+                    self.after_draw_gpu_check();
                     return;
                 }
             }
@@ -521,6 +522,50 @@ impl WindowContext {
         if let (Some(taken), Some(tp)) = (search_tmp, self.workspace.active_terminal_pane_mut()) {
             tp.search_state = taken;
         }
+
+        self.after_draw_gpu_check();
+    }
+
+    /// After a frame: keep frames coming while GL is being rebuilt and tell the user when
+    /// recovery keeps failing (the PTYs are unaffected either way).
+    fn after_draw_gpu_check(&mut self) {
+        use crate::display::gpu_recovery::{GpuNotice, MESSAGE_TARGET};
+        use crate::message_bar::{Message, MessageType};
+
+        if self.display.gl_pending() {
+            // The deferred Frame timer redraws only dirty windows.
+            self.dirty = true;
+        }
+
+        let Some(notice) = self.display.take_gpu_notice() else { return };
+        #[cfg(windows)]
+        let log = format!(" Details: {}", crate::panic::crash_log_path().display());
+        #[cfg(not(windows))]
+        let log = String::new();
+        let (text, ty) = match notice {
+            GpuNotice::GaveUp { failures, error } => (
+                format!(
+                    "GPU rendering failed {failures} times in a row ({error}); retrying every few \
+                     seconds. Terminals keep running.{log}"
+                ),
+                MessageType::Error,
+            ),
+            GpuNotice::Recovered { failures } => {
+                (format!("Rendering recovered after {failures} GPU resets.{log}"), MessageType::Warning)
+            },
+        };
+        let mut message = Message::new(text, ty);
+        message.set_target(MESSAGE_TARGET.to_owned());
+        self.message_buffer.remove_target(MESSAGE_TARGET);
+        // Route through the event loop so the message bar is laid out like any other message.
+        match self.workspace.active_terminal_pane() {
+            Some(tp) => tp.event_proxy.send_event(EventType::Message(message)),
+            None => {
+                self.message_buffer.push(message);
+                self.display.pending_update.dirty = true;
+            },
+        }
+        self.dirty = true;
     }
 
     fn sync_studio_profile(&mut self) {
