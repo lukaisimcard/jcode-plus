@@ -1427,21 +1427,22 @@ impl Workspace {
         // Top studio header & workspace tabs.
         if self.tab_bar_visible() {
             self.reserve_model_pill(cw);
+            let chip_titles: Vec<String> = (0..self.tabs.len()).map(|i| self.tab_display_title(i)).collect();
             let chips: Vec<TabChip<'_>> = self
                 .tabs
                 .iter()
                 .enumerate()
                 .map(|(i, t)| TabChip {
                     index: i,
-                    title: &t.title,
+                    title: &chip_titles[i],
                     kind_tag: t.kind_tag(&self.panes),
                     active: i == self.active_tab,
                     has_unread: t.has_unread(&self.panes),
                 })
                 .collect();
-            let project_dir = self.project_dir();
-            let project_name =
-                project_dir.as_ref().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned());
+            let project_name = self.tab_project_name(self.active_tab).or_else(|| {
+                self.project_dir().as_deref().and_then(project_label)
+            });
             let params = tab_bar::TabBarParams {
                 window_width: win_w,
                 cell_w: cw,
@@ -1553,6 +1554,17 @@ impl Workspace {
             })
             .collect()
     }
+}
+
+/// Display name of a project directory: its last component, or the drive (`F:`) for a root.
+pub fn project_label(dir: &std::path::Path) -> Option<String> {
+    if let Some(name) = dir.file_name() {
+        let s = name.to_string_lossy().into_owned();
+        return (!s.is_empty()).then_some(s);
+    }
+    let s = dir.to_string_lossy();
+    let s = s.trim_end_matches(['\\', '/']);
+    (!s.is_empty()).then(|| s.to_string())
 }
 
 /// UI cell when known, else the terminal cell of `window_size`.
@@ -2121,6 +2133,28 @@ impl Workspace {
     /// Selected project folder for new panes, falling back to the process working directory.
     pub fn project_dir(&self) -> Option<std::path::PathBuf> {
         self.spawn_defaults.cwd.clone().or_else(|| std::env::current_dir().ok())
+    }
+
+    /// Project (folder) name of tab `idx`: the launch cwd of its focused terminal pane, else
+    /// the window's project. `None` for info views.
+    pub fn tab_project_name(&self, idx: usize) -> Option<String> {
+        let tab = self.tabs.get(idx)?;
+        let pane = self.panes.get(&tab.focused_pane)?;
+        if !pane.is_terminal() {
+            return None;
+        }
+        let dir = session_store::launch_cwd(pane.id).or_else(|| self.project_dir())?;
+        project_label(&dir)
+    }
+
+    /// Tab chip / OS window title: `project / thread` (thread only when no project is known or
+    /// the thread title already names it).
+    pub fn tab_display_title(&self, idx: usize) -> String {
+        let Some(tab) = self.tabs.get(idx) else { return String::new() };
+        match self.tab_project_name(idx) {
+            Some(p) if !tab.title.contains(&p) => format!("{p} / {}", tab.title),
+            _ => tab.title.clone(),
+        }
     }
 
     pub fn handle_mouse_wheel(&mut self, delta: MouseScrollDelta) -> bool {

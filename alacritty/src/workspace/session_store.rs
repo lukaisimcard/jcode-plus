@@ -323,6 +323,11 @@ fn launch_of(id: PaneId) -> Option<SpawnOptions> {
     registry().launches.get(&id).cloned()
 }
 
+/// Working directory terminal pane `id` was launched in, if one was given.
+pub fn launch_cwd(id: PaneId) -> Option<PathBuf> {
+    registry().launches.get(&id).and_then(|s| s.cwd.clone())
+}
+
 /// Session id of a pane: the thread `threads` linked to it (resumed, or a new pane matched to
 /// the session it created), else the `--resume <id>` it was launched with.
 pub fn session_for(linked: Option<String>, launch: Option<&SpawnOptions>) -> Option<String> {

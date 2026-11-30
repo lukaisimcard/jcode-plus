@@ -1042,6 +1042,14 @@ impl WindowContext {
         }
         drop(terminal);
 
+        // OS window / taskbar title: `project / thread` of the active tab.
+        if !self.preserve_title && self.config.window.dynamic_title && !self.workspace.tabs.is_empty() {
+            let title = self.workspace.tab_display_title(self.workspace.active_tab);
+            if !title.is_empty() && self.display.window.title() != title {
+                self.display.window.set_title(title);
+            }
+        }
+
         if self.dirty
             && self.display.window.has_frame
             && !self.occluded

@@ -263,6 +263,12 @@ impl TabBarLayout {
         let mut cur_x = (toggle.x + toggle.width + 8.0).round();
         let crumb_x = cur_x;
         let active_title = p.chips.iter().find(|c| c.active).map(|c| c.title).unwrap_or("jcode");
+        // Chip titles carry `project / thread`; the breadcrumb already shows the project.
+        let active_title = p
+            .project
+            .and_then(|proj| active_title.strip_prefix(proj))
+            .and_then(|rest| rest.strip_prefix(" / "))
+            .unwrap_or(active_title);
         let avail_chars = ((right_x - cur_x - 12.0) / cw).floor().max(0.0) as usize;
         if avail_chars >= 4 {
             let project = p.project.filter(|s| !s.is_empty());
