@@ -77,6 +77,17 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
         // Mask `Alt` modifier from input when we won't send esc.
         let mods = if self.alt_send_esc(&key, text) { mods } else { mods & !ModifiersState::ALT };
 
+        // ConPTY win32-input-mode: send the raw console key record so the Windows child can
+        // tell Shift/Ctrl+Enter, Ctrl+M, Ctrl+I and Ctrl+[ apart (CSI u cannot cross ConPTY).
+        // Uses the full modifier state: the console reports Alt itself.
+        if let Some(bytes) = win32_input_bytes(&key, self.ctx.modifiers().state(), mode) {
+            if !Self::is_modifier_key(&key) {
+                self.ctx.on_terminal_input_start();
+            }
+            self.ctx.write_to_pty(bytes);
+            return;
+        }
+
         let build_key_sequence = Self::should_build_sequence(&key, text, mode, mods);
         let is_modifier_key = Self::is_modifier_key(&key);
 
@@ -205,7 +216,14 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
         };
 
         // Get the action of a key binding.
+        // In win32-input-mode the console record carries the key itself; VT escape bindings
+        // (Shift+Tab -> CSI Z, Backspace -> DEL, ...) would only lose information.
+        let win32_input = self.ctx.terminal().mode().contains(TermMode::WIN32_INPUT);
         let mut binding_action = |binding: &KeyBinding| {
+            if win32_input && matches!(binding.action, Action::Esc(_)) {
+                return None;
+            }
+
             let key = match (&binding.trigger, &logical_key) {
                 (BindingKey::Scancode(_), _) => BindingKey::Scancode(key.physical_key),
                 (_, code) => {
@@ -250,6 +268,18 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
 
     /// Handle key release.
     fn key_release(&mut self, key: KeyEvent, mode: TermMode, mods: ModifiersState) {
+        // win32-input-mode reports key-ups too (console apps track modifier releases).
+        if mode.contains(TermMode::WIN32_INPUT)
+            && !mode.contains(TermMode::VI)
+            && !self.ctx.search_active()
+            && !self.ctx.display().hint_state.active()
+        {
+            if let Some(bytes) = win32_input_bytes(&key, mods, mode) {
+                self.ctx.write_to_pty(bytes);
+            }
+            return;
+        }
+
         if !mode.contains(TermMode::REPORT_EVENT_TYPES)
             || mode.contains(TermMode::VI)
             || self.ctx.search_active()
@@ -286,6 +316,14 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
             }
         }
     }
+}
+
+/// Console key record for win32-input-mode, when the child enabled it.
+fn win32_input_bytes(key: &KeyEvent, mods: ModifiersState, mode: TermMode) -> Option<Vec<u8>> {
+    if !mode.contains(TermMode::WIN32_INPUT) {
+        return None;
+    }
+    crate::input::win32_keys::key_record(key, mods).map(|rec| rec.encode())
 }
 
 /// Build a key's keyboard escape sequence based on the given `key`, `mods`, and `mode`.

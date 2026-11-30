@@ -15,7 +15,8 @@ use crate::event::Event;
 use crate::workspace::chrome::{ellipsize, fill, mix, rounded_outline, rounded_rect};
 use crate::workspace::info_pane::InfoKind;
 use crate::workspace::keybinds::{
-    self, ACTIONS, Action, AssignOutcome, Category, Chord, Keymap, Overrides, TERMINAL_BINDINGS,
+    self, ACTIONS, Action, AssignOutcome, Category, Chord, JCODE_KEYS, JCODE_KEYS_HEAD, Keymap,
+    Overrides, TERMINAL_BINDINGS,
 };
 use crate::workspace::layout::{FocusDirection, PaneRect, SplitAxis};
 use crate::workspace::theme::{StudioPalette, StudioProfile};
@@ -833,6 +834,11 @@ impl Workspace {
         right.push(CL::Gap);
         right.push(CL::Head("Terminal"));
         for (label, keys) in TERMINAL_BINDINGS {
+            right.push(CL::Row(label, (*keys).to_string()));
+        }
+        right.push(CL::Gap);
+        right.push(CL::Head(JCODE_KEYS_HEAD));
+        for (label, keys) in JCODE_KEYS {
             right.push(CL::Row(label, (*keys).to_string()));
         }
 

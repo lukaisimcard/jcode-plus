@@ -4,7 +4,7 @@
 //! for at least [`MIN_TURN`] ends while the user is not looking at it (window unfocused, or the
 //! pane sits in a background tab), jcode+ marks the pane unread, raises the window urgency hint,
 //! shows a native OS notification (unfocused window only) or an in-window toast (background
-//! tab), and remembers the pane so `Ctrl+Shift+J` jumps straight to it.
+//! tab), and remembers the pane so `Ctrl+Alt+J` jumps straight to it.
 //!
 //! Polling is title-only (no grid access) and runs once per event batch.
 
@@ -43,11 +43,11 @@ impl Finished {
     }
 
     pub fn os_body(&self) -> String {
-        format!("Turn completed after {}. Ctrl+Shift+J jumps to it.", fmt_duration(self.took))
+        format!("Turn completed after {}. Ctrl+Alt+J jumps to it.", fmt_duration(self.took))
     }
 
     pub fn toast(&self) -> String {
-        format!("{} finished after {} (Ctrl+Shift+J to jump)", self.name, fmt_duration(self.took))
+        format!("{} finished after {} (Ctrl+Alt+J to jump)", self.name, fmt_duration(self.took))
     }
 }
 

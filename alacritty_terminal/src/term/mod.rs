@@ -81,6 +81,9 @@ bitflags! {
         const REPORT_ALTERNATE_KEYS   = 1 << 20;
         const REPORT_ALL_KEYS_AS_ESC  = 1 << 21;
         const REPORT_ASSOCIATED_TEXT  = 1 << 22;
+        /// ConPTY win32-input-mode (`CSI ? 9001 h`): keys go out as serialized console
+        /// `KEY_EVENT_RECORD`s so Windows apps can tell Ctrl+M from Enter and alike.
+        const WIN32_INPUT             = 1 << 23;
         const MOUSE_MODE              = Self::MOUSE_REPORT_CLICK.bits() | Self::MOUSE_MOTION.bits() | Self::MOUSE_DRAG.bits();
         const KITTY_KEYBOARD_PROTOCOL = Self::DISAMBIGUATE_ESC_CODES.bits()
                                       | Self::REPORT_EVENT_TYPES.bits()
@@ -356,6 +359,9 @@ pub struct Config {
     /// Whether to enable kitty keyboard protocol.
     pub kitty_keyboard: bool,
 
+    /// Whether to honor ConPTY's win32-input-mode request (`CSI ? 9001 h`).
+    pub win32_input: bool,
+
     /// OSC52 support mode.
     pub osc52: Osc52,
 }
@@ -368,6 +374,7 @@ impl Default for Config {
             default_cursor_style: Default::default(),
             vi_mode_cursor_style: Default::default(),
             kitty_keyboard: Default::default(),
+            win32_input: Default::default(),
             osc52: Default::default(),
         }
     }
@@ -1201,6 +1208,9 @@ impl<T> Dimensions for Term<T> {
     }
 }
 
+/// DEC private mode number of ConPTY's win32-input-mode.
+const WIN32_INPUT_MODE: u16 = 9001;
+
 /// Terminator for OSC replies.
 ///
 /// ConPTY's input parser does not understand ST (`ESC \`) terminated OSC replies and leaks the
@@ -2008,7 +2018,8 @@ impl<T: EventListener> Handler for Term<T> {
         self.inactive_keyboard_mode_stack = Default::default();
 
         // Preserve vi mode across resets.
-        self.mode &= TermMode::VI;
+        // Win32 input mode belongs to ConPTY, not the child that reset the terminal.
+        self.mode &= TermMode::VI | TermMode::WIN32_INPUT;
         self.mode.insert(TermMode::default());
 
         self.event_proxy.send_event(Event::CursorBlinkingChange);
@@ -2092,6 +2103,12 @@ impl<T: EventListener> Handler for Term<T> {
     fn set_private_mode(&mut self, mode: PrivateMode) {
         let mode = match mode {
             PrivateMode::Named(mode) => mode,
+            PrivateMode::Unknown(WIN32_INPUT_MODE) => {
+                if self.config.win32_input {
+                    self.mode.insert(TermMode::WIN32_INPUT);
+                }
+                return;
+            },
             PrivateMode::Unknown(mode) => {
                 debug!("Ignoring unknown mode {mode} in set_private_mode");
                 return;
@@ -2155,6 +2172,10 @@ impl<T: EventListener> Handler for Term<T> {
     fn unset_private_mode(&mut self, mode: PrivateMode) {
         let mode = match mode {
             PrivateMode::Named(mode) => mode,
+            PrivateMode::Unknown(WIN32_INPUT_MODE) => {
+                self.mode.remove(TermMode::WIN32_INPUT);
+                return;
+            },
             PrivateMode::Unknown(mode) => {
                 debug!("Ignoring unknown mode {mode} in unset_private_mode");
                 return;
@@ -2241,6 +2262,9 @@ impl<T: EventListener> Handler for Term<T> {
                 },
                 NamedPrivateMode::SyncUpdate => ModeState::Reset,
                 NamedPrivateMode::ColumnMode => ModeState::NotSupported,
+            },
+            PrivateMode::Unknown(WIN32_INPUT_MODE) if self.config.win32_input => {
+                self.mode.contains(TermMode::WIN32_INPUT).into()
             },
             PrivateMode::Unknown(_) => ModeState::NotSupported,
         };

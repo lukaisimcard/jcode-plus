@@ -377,7 +377,7 @@ pub struct Workspace {
     pub drop_hover: bool,
     /// Stop / Queue composer popover and hit zones.
     pub stopq: stop_queue::StopqUi,
-    /// Finished-turn tracker (notifications, Ctrl+Shift+J jump target).
+    /// Finished-turn tracker (notifications, Ctrl+Alt+J jump target).
     pub agent_notify: agent_notify::AgentNotify,
     /// Resolved shortcut map (rebuilt only when `profile.keybinds` changes).
     pub keymap: keybinds::Keymap,

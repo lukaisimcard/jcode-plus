@@ -51,6 +51,7 @@ use crate::message_bar::{self, Message};
 use crate::scheduler::{Scheduler, TimerId, Topic};
 
 pub mod keyboard;
+pub mod win32_keys;
 
 /// Font size change interval in px.
 pub const FONT_SIZE_STEP: f32 = 1.;

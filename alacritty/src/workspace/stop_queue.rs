@@ -124,7 +124,10 @@ impl Pane {
 
 /// Bytes for jcode's interrupt key (Esc), encoded like a physical key press.
 pub fn stop_bytes(mode: TermMode) -> &'static [u8] {
-    if mode.intersects(TermMode::DISAMBIGUATE_ESC_CODES | TermMode::REPORT_ALL_KEYS_AS_ESC) {
+    if mode.contains(TermMode::WIN32_INPUT) {
+        // ConPTY win32-input-mode: Esc press + release console records.
+        b"\x1b[27;1;27;1;0;1_\x1b[27;1;27;0;0;1_"
+    } else if mode.intersects(TermMode::DISAMBIGUATE_ESC_CODES | TermMode::REPORT_ALL_KEYS_AS_ESC) {
         b"\x1b[27u"
     } else {
         b"\x1b"
@@ -133,7 +136,15 @@ pub fn stop_bytes(mode: TermMode) -> &'static [u8] {
 
 /// Bytes for a plain Enter key press.
 pub fn enter_bytes(mode: TermMode) -> &'static [u8] {
-    if mode.contains(TermMode::REPORT_ALL_KEYS_AS_ESC) { b"\x1b[13u" } else { b"\r" }
+    if mode.contains(TermMode::WIN32_INPUT) {
+        // Enter press + release console records (a bare CR would also work, but this keeps
+        // jcode's key state consistent with real typing).
+        b"\x1b[13;28;13;1;0;1_\x1b[13;28;13;0;0;1_"
+    } else if mode.contains(TermMode::REPORT_ALL_KEYS_AS_ESC) {
+        b"\x1b[13u"
+    } else {
+        b"\r"
+    }
 }
 
 /// Message text as one (bracketed) paste followed by Enter. Control characters are stripped,
@@ -746,6 +757,8 @@ mod tests {
         assert_eq!(stop_bytes(TermMode::empty()), b"\x1b");
         assert_eq!(stop_bytes(TermMode::DISAMBIGUATE_ESC_CODES), b"\x1b[27u");
         assert_eq!(stop_bytes(TermMode::REPORT_ALL_KEYS_AS_ESC), b"\x1b[27u");
+        assert_eq!(stop_bytes(TermMode::WIN32_INPUT), b"\x1b[27;1;27;1;0;1_\x1b[27;1;27;0;0;1_");
+        assert_eq!(enter_bytes(TermMode::WIN32_INPUT), b"\x1b[13;28;13;1;0;1_\x1b[13;28;13;0;0;1_");
     }
 
     #[test]

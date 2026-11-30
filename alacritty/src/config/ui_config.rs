@@ -126,6 +126,9 @@ impl UiConfig {
             // ConPTY cannot translate kitty keyboard (CSI u) input into console key events, so
             // the encoded keys would reach Windows children as literal text.
             kitty_keyboard: !cfg!(windows),
+            // Instead, honor ConPTY's own `CSI ? 9001 h` request and send console key records,
+            // which keep Shift/Ctrl+Enter, Ctrl+M/I/[ distinct for Windows children (IMP-005).
+            win32_input: cfg!(windows),
         }
     }
 

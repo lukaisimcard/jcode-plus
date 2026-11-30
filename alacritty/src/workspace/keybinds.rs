@@ -406,7 +406,8 @@ pub static ACTIONS: &[ActionSpec] = &[
     spec(A::ToggleSidebar, "toggle_sidebar", "Show or hide sidebar", C::View, &["Ctrl+Shift+B"]),
     spec(A::OpenSessions, "open_sessions", "Open Sessions view", C::View, &["Ctrl+Shift+I"]),
     spec(A::OpenSettings, "open_settings", "Open Settings", C::View, &["Ctrl+,"]),
-    spec(A::OpenShortcuts, "open_shortcuts", "Open Keyboard Shortcuts", C::View, &["Ctrl+Shift+K"]),
+    // Ctrl+Shift+K / Ctrl+Shift+J are jcode's transcript scroll keys: leave them to the pane.
+    spec(A::OpenShortcuts, "open_shortcuts", "Open Keyboard Shortcuts", C::View, &["Ctrl+Alt+K"]),
     spec(A::OpenTokens, "open_tokens", "Open Tokens view", C::View, &["Ctrl+Shift+O"]),
     spec(A::OpenSkills, "open_skills", "Open Skills view", C::View, &[]),
     spec(A::OpenPlugins, "open_plugins", "Open Plugins view", C::View, &[]),
@@ -423,7 +424,7 @@ pub static ACTIONS: &[ActionSpec] = &[
     spec(A::QueueMessage, "queue_message", "Queue or send message", C::Agent, &["Ctrl+Shift+Q"]),
     spec(A::CompactThread, "compact_thread", "Compact jcode thread (/compact)", C::Agent, &[]),
     spec(A::CopyImage, "copy_image", "Copy inline image (hovered or newest)", C::View, &["Ctrl+Shift+Y"]),
-    spec(A::JumpToFinished, "jump_to_finished", "Jump to last finished jcode pane", C::Agent, &["Ctrl+Shift+J"]),
+    spec(A::JumpToFinished, "jump_to_finished", "Jump to last finished jcode pane", C::Agent, &["Ctrl+Alt+J"]),
     spec(A::ToggleAgentNotify, "toggle_agent_notify", "Toggle agent finish notifications", C::Agent, &["Ctrl+Shift+N"]),
 ];
 
@@ -435,6 +436,25 @@ pub static TERMINAL_BINDINGS: &[(&str, &str)] = &[
     ("Paste", "Shift+Insert"),
     ("Find in scrollback", "Ctrl+Shift+F"),
     ("Terminal zoom", "Ctrl+Wheel"),
+    #[cfg(windows)]
+    ("Fullscreen", "Alt+Enter"),
+];
+
+/// Cheat-sheet heading for keys handled by jcode itself inside a pane.
+#[cfg(windows)]
+pub const JCODE_KEYS_HEAD: &str = "Inside jcode (win32-input keys)";
+#[cfg(not(windows))]
+pub const JCODE_KEYS_HEAD: &str = "Inside jcode";
+
+/// jcode's own chords, passed through to the pane untouched. On Windows ConPTY swallows the
+/// kitty keyboard protocol (no CSI u), so jcode+ answers OpenConsole's win32-input-mode
+/// (`CSI ?9001h`) instead and modified keys such as Shift+Enter still arrive intact. jcode's
+/// Ctrl+Tab model switch is deliberately shadowed by tab switching (use Ctrl+Shift+M).
+pub static JCODE_KEYS: &[(&str, &str)] = &[
+    ("Interrupt / Stop", "Esc"),
+    ("Newline in prompt", "Shift+Enter"),
+    ("Scroll transcript", "Ctrl+Shift+K / J"),
+    ("Page transcript", "Alt+U / Alt+D"),
 ];
 
 impl Action {
@@ -732,6 +752,14 @@ mod tests {
 
     #[test]
     fn reserved_and_unbindable_chords() {
+        // jcode's own keys must reach the pane: no default workspace action may claim them.
+        let jcode = ["Ctrl+Shift+K", "Ctrl+Shift+J", "Shift+Enter", "Alt+U", "Alt+D"];
+        for s in ACTIONS {
+            for d in s.defaults {
+                assert!(!jcode.contains(d), "{} steals jcode chord {d}", s.id);
+            }
+        }
+
         let mut ov = Overrides::new();
         assert_eq!(assign(&mut ov, Action::NewTab, c("Ctrl+Shift+C"), false), AssignOutcome::Reserved("Copy"));
         assert!(ov.is_empty());
