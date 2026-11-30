@@ -398,6 +398,11 @@ impl WindowContext {
 
         // Deliver finished folder-picker results (woken via Wakeup from the picker thread).
         self.workspace.poll_projects(&self.config, &self.display.size_info);
+        // Sidebar collapse/expand animation: keep frames coming (vsync-paced via the Frame
+        // timer) only while it runs.
+        if self.workspace.sidebar_tick() {
+            self.dirty = true;
+        }
         self.workspace.compute_layout_and_resize_ptys(&self.display.size_info);
         let overlay = self.workspace.build_overlay(&self.display.size_info, &self.config);
         self.display.set_workspace_overlay(overlay);
@@ -626,6 +631,13 @@ impl WindowContext {
         }
 
         let (pane_size_info, pane_origin) = self.active_pane_viewport();
+        if let Some(resize) = self.workspace.sidebar_ui.take_cursor_change() {
+            self.display.window.set_mouse_cursor(if resize {
+                winit::window::CursorIcon::EwResize
+            } else {
+                winit::window::CursorIcon::Default
+            });
+        }
         let alt_scroll_locked = self.workspace.alt_scroll_locked;
 
         let tp = self.workspace.focused_or_any_terminal_pane_mut();

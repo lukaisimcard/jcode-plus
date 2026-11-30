@@ -41,6 +41,7 @@ pub mod model_picker;
 pub mod models;
 pub mod projects;
 pub mod sidebar;
+pub mod sidebar_geom;
 pub mod status_bar;
 pub mod tab_bar;
 pub mod theme;
@@ -330,6 +331,8 @@ pub struct Workspace {
     pub model_picker: model_picker::ModelPicker,
     /// Project folders (sidebar PROJECTS, folder picker, new-project input).
     pub projects: projects::ProjectsState,
+    /// Sidebar drag-resize / collapse animation state.
+    pub sidebar_ui: sidebar_geom::SidebarUi,
 }
 
 impl Workspace {
@@ -387,6 +390,7 @@ impl Workspace {
             git_branch: chrome::GitBranchCache::default(),
             model_picker: Default::default(),
             projects: Default::default(),
+            sidebar_ui: Default::default(),
         }
     }
 
@@ -422,6 +426,7 @@ impl Workspace {
             git_branch: chrome::GitBranchCache::default(),
             model_picker: Default::default(),
             projects: Default::default(),
+            sidebar_ui: Default::default(),
         }
     }
 
@@ -543,11 +548,7 @@ impl Workspace {
         let top = if profile.show_top_bar { TabBarLayout::height_for_cell(ch) } else { 0.0 };
         let bottom =
             if profile.show_status_bar { StatusBarLayout::height_for_cell(ch) } else { 0.0 };
-        let sidebar_w = if profile.show_sidebar && window_size.width() > 420.0 {
-            profile.sidebar_width_px.min(window_size.width() * 0.38).round()
-        } else {
-            0.0
-        };
+        let sidebar_w = sidebar_geom::target_width(profile, window_size.width());
         let stock_single = !profile.show_top_bar
             && !profile.show_sidebar
             && !profile.show_status_bar
@@ -586,16 +587,12 @@ impl Workspace {
         PaneRect::new(x, y, w, h)
     }
 
-    fn sidebar_rect(&self, window_size: &SizeInfo) -> PaneRect {
+    pub(crate) fn sidebar_rect(&self, window_size: &SizeInfo) -> PaneRect {
         let ch = window_size.cell_height();
         let top = if self.tab_bar_visible() { TabBarLayout::height_for_cell(ch) } else { 0.0 };
         let bottom =
             if self.profile.show_status_bar { StatusBarLayout::height_for_cell(ch) } else { 0.0 };
-        let w = if self.profile.show_sidebar && window_size.width() > 420.0 {
-            self.profile.sidebar_width_px.min(window_size.width() * 0.38).round()
-        } else {
-            0.0
-        };
+        let w = self.sidebar_ui.width(&self.profile, window_size.width());
         PaneRect::new(0.0, top, w, (window_size.height() - top - bottom).round().max(0.0))
     }
 
@@ -851,8 +848,14 @@ impl Workspace {
         let cw = window_size.cell_width();
         let ch = window_size.cell_height();
         let stock_single = self.is_stock_single_terminal();
+        // Sidebar drag/animation: relayout every frame but resize PTYs at most every 50ms
+        // (and only on column/line changes) to avoid a ConPTY resize storm.
+        let allow_resize = self.sidebar_allow_pty_resize();
 
         for &(pane_id, outer_rect) in &rects {
+            if !allow_resize {
+                break;
+            }
             let inner = self.pane_inner_rect(outer_rect, ch);
             let target_size = if stock_single { *window_size } else { inner.to_size_info(cw, ch) };
             if let Some(pane) = self.panes.get_mut(&pane_id) {
@@ -1221,8 +1224,9 @@ impl Workspace {
         }
 
         // Collapsible left T3-inspired sidebar.
-        if self.profile.show_sidebar && sidebar_rect.width >= 80.0 {
+        if self.profile.show_sidebar && sidebar_rect.width >= 8.0 {
             self.sync_projects_view();
+            let side_opts = self.sidebar_opts();
             let side_tabs: Vec<SidebarTabItem<'_>> = self
                 .tabs
                 .iter()
@@ -1241,7 +1245,7 @@ impl Workspace {
                 ch,
                 &side_tabs,
                 self.profile.theme.name(),
-                snapshot.jcode_home.as_ref(),
+                &side_opts,
                 &pal,
                 &mut overlay.rects,
                 &mut overlay.text,
@@ -1574,6 +1578,12 @@ impl Workspace {
         proxy: &EventLoopProxy<Event>,
         clipboard_copy: &mut dyn FnMut(&str),
     ) -> WorkspaceInputResult {
+        if state == ElementState::Released
+            && button == MouseButton::Left
+            && self.sidebar_release(window_size)
+        {
+            return WorkspaceInputResult::Consumed;
+        }
         if state == ElementState::Released && button == MouseButton::Left && self.dragging_divider.is_some() {
             self.dragging_divider = None;
             return WorkspaceInputResult::Consumed;
@@ -1582,6 +1592,9 @@ impl Workspace {
             return WorkspaceInputResult::Ignored;
         }
         if self.model_picker_click(px, py) {
+            return WorkspaceInputResult::Consumed;
+        }
+        if self.sidebar_press(px, py, window_size) {
             return WorkspaceInputResult::Consumed;
         }
 
@@ -1631,6 +1644,9 @@ impl Workspace {
         // 2. Left studio sidebar.
         if self.profile.show_sidebar && self.sidebar.bounds.contains(px, py) {
             if let Some(hit) = self.sidebar.hit_test(px, py) {
+                if self.sidebar_chrome_hit(&hit, window_size) {
+                    return WorkspaceInputResult::Consumed;
+                }
                 match hit {
                     SidebarHit::NewSession => {
                         if let Ok(pane) = self.spawn_default_pane(config, *window_size, window_id, proxy) {
@@ -1661,6 +1677,9 @@ impl Workspace {
                     SidebarHit::Project(hit) => {
                         self.handle_project_hit(hit, config, window_size, window_id, proxy);
                     },
+                    SidebarHit::ToggleSection(_)
+                    | SidebarHit::ToggleCollapse
+                    | SidebarHit::ExpandTo(_) => {},
                 }
             }
             return WorkspaceInputResult::Consumed;
@@ -1777,6 +1796,9 @@ impl Workspace {
         let prev_hover = self.hover_pos.replace((px, py));
         if self.model_picker_hover(px, py) || self.model_picker.is_open() {
             return true;
+        }
+        if let Some(redraw) = self.sidebar_motion(px, py, window_size) {
+            return redraw;
         }
         if let Some(anchor) = self.dragging_divider {
             let bounds = self.content_bounds(window_size);

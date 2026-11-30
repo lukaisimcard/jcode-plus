@@ -713,6 +713,8 @@ pub struct SectionMetrics {
     pub cell_w: f32,
     pub cell_h: f32,
     pub limit_y: f32,
+    /// Draw the `PROJECTS` caption (false when the sidebar draws a foldable header itself).
+    pub draw_header: bool,
 }
 
 fn push_text(text: &mut Vec<OverlayTextLine>, x: f32, y: f32, s: String, fg: crate::display::color::Rgb, bg: crate::display::color::Rgb) {
@@ -736,11 +738,13 @@ pub fn build_section(
     let text_y = |y: f32, h: f32| (y + (h - ch) * 0.5).round().max(y + 1.0);
     let hover_bg = chrome::mix(pal.sidebar_bg, pal.pill_bg, 0.7);
 
-    if cur_y + ch + 4.0 >= m.limit_y {
-        return cur_y;
+    if m.draw_header {
+        if cur_y + ch + 4.0 >= m.limit_y {
+            return cur_y;
+        }
+        push_text(text, m.pad_x, cur_y, "PROJECTS".into(), pal.text_muted, pal.sidebar_bg);
+        cur_y += (ch + 6.0).round();
     }
-    push_text(text, m.pad_x, cur_y, "PROJECTS".into(), pal.text_muted, pal.sidebar_bg);
-    cur_y += (ch + 6.0).round();
 
     for (i, row) in view.rows.iter().enumerate().take(MAX_VISIBLE) {
         if cur_y + row_h >= m.limit_y {
@@ -1241,7 +1245,7 @@ mod tests {
             .map(|i| ProjectRowView { name: format!("proj{i}"), parent: "~\\code".into(), active: i == 1, summary: if i % 2 == 0 { "A tiny demo app".into() } else { String::new() } })
             .collect();
         let mut view = ProjectsView { rows, ..Default::default() };
-        let m = SectionMetrics { pad_x: 10.0, inner_w: 180.0, row_h: 22.0, cell_w: 8.0, cell_h: 16.0, limit_y: 2000.0 };
+        let m = SectionMetrics { pad_x: 10.0, inner_w: 180.0, row_h: 22.0, cell_w: 8.0, cell_h: 16.0, limit_y: 2000.0, draw_header: true };
         let (mut rects, mut text, mut zones) = (Vec::new(), Vec::new(), Vec::new());
         let t = Instant::now();
         for _ in 0..1000 {

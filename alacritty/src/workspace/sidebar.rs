@@ -1,18 +1,22 @@
-//! Minimal collapsible left studio sidebar: workspaces, recent jcode sessions,
-//! and quick views.
+//! Collapsible, resizable left studio sidebar: projects, open threads, recent jcode sessions,
+//! and quick views. Narrow widths render a slim icon rail (see `sidebar_geom`).
 
 use std::path::PathBuf;
 
 use crate::display::{OverlayRect, OverlayTextLine};
 use crate::event::EventProxy;
+use crate::workspace::chrome::{self, ellipsize, is_hover, text_px};
 use crate::workspace::info_pane::InfoKind;
 use crate::workspace::layout::PaneRect;
 use crate::workspace::projects::{self, ProjectHit, ProjectsView, SectionMetrics};
+use crate::workspace::sidebar_geom::{self, SidebarSection};
 use crate::workspace::theme::StudioPalette;
 use crate::workspace::threads;
 
 /// Max RECENT thread rows.
 const RECENT_ROWS: usize = 6;
+/// Show right-aligned ages only when a row has room for this many chars.
+const AGE_MIN_CHARS: usize = 20;
 
 #[derive(Clone, Debug)]
 pub struct SidebarTabItem<'a> {
@@ -33,6 +37,30 @@ pub enum SidebarHit {
     SplitDown,
     CycleTheme,
     Project(ProjectHit),
+    /// Fold/unfold a section header.
+    ToggleSection(SidebarSection),
+    /// Chevron button: collapse to rail / expand.
+    ToggleCollapse,
+    /// Rail icon: expand the sidebar with this section unfolded.
+    ExpandTo(SidebarSection),
+}
+
+/// Per-frame sidebar presentation options (cheap `Copy`, no allocation).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SidebarOpts {
+    /// Folded flags indexed like `SidebarSection::ALL`.
+    pub folded: [bool; 4],
+    /// Highlight the right-edge resize hairline.
+    pub edge_active: bool,
+    pub hover: Option<(f32, f32)>,
+    /// Unix seconds, for RECENT ages.
+    pub now_secs: u64,
+}
+
+impl SidebarOpts {
+    fn is_folded(&self, s: SidebarSection) -> bool {
+        SidebarSection::ALL.iter().position(|x| *x == s).is_some_and(|i| self.folded[i])
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -42,14 +70,21 @@ struct HitZone {
 }
 
 #[derive(Clone, Debug)]
+struct RecentRow {
+    id: String,
+    label: String,
+    updated: u64,
+}
+
+#[derive(Clone, Debug)]
 pub struct SidebarLayout {
     pub bounds: PaneRect,
     zones: Vec<HitZone>,
     /// Window wake handle for background results (set by `sync_projects_view`).
     pub wake: Option<EventProxy>,
-    /// `(id, label)` of RECENT rows for the active project, rebuilt only when the project or
-    /// the thread index generation changes.
-    recent_rows: Vec<(String, String)>,
+    /// RECENT rows for the active project, rebuilt only when the project or the thread index
+    /// generation changes.
+    recent_rows: Vec<RecentRow>,
     recent_dirty: bool,
     /// `threads::generation()` the rows were built from.
     recent_gen: u64,
@@ -71,6 +106,17 @@ impl Default for SidebarLayout {
             projects: None,
             project_filter: None,
         }
+    }
+}
+
+/// `left` ellipsized to fit `max` chars, plus `right` right-aligned when there is room.
+fn split_row(left: &str, right: &str, max: usize) -> (String, Option<usize>) {
+    let rlen = right.chars().count();
+    if !right.is_empty() && max >= AGE_MIN_CHARS {
+        let room = max.saturating_sub(rlen + 1);
+        (ellipsize(left, room), Some(max - rlen))
+    } else {
+        (ellipsize(left, max), None)
     }
 }
 
@@ -108,9 +154,47 @@ impl SidebarLayout {
                 .map(|t| {
                     let label = if t.summary.is_empty() { &t.raw_title } else { &t.summary };
                     let label = if label.is_empty() { &t.id } else { label };
-                    (t.id.clone(), format!("  {label}"))
+                    RecentRow { id: t.id.clone(), label: label.clone(), updated: t.updated }
                 }),
         );
+    }
+
+    /// Foldable section header; advances `cur_y` and returns whether the body is open.
+    #[allow(clippy::too_many_arguments)]
+    fn header(
+        &mut self,
+        s: SidebarSection,
+        opts: &SidebarOpts,
+        pad_x: f32,
+        inner_w: f32,
+        cur_y: &mut f32,
+        cell_w: f32,
+        cell_h: f32,
+        pal: &StudioPalette,
+        rects: &mut Vec<OverlayRect>,
+        text: &mut Vec<OverlayTextLine>,
+    ) -> bool {
+        let h = (cell_h + 6.0).round();
+        let r = PaneRect::new(pad_x, (*cur_y - 3.0).round(), inner_w, h);
+        let hovered = is_hover(opts.hover, r);
+        let bg = if hovered { pal.hover_on(pal.sidebar_bg) } else { pal.sidebar_bg };
+        if hovered {
+            chrome::rounded_rect(rects, r, bg);
+        }
+        let folded = opts.is_folded(s);
+        let chevron = if folded { "\u{25b8}" } else { "\u{25be}" };
+        let fg = if hovered { pal.text_primary } else { pal.text_muted };
+        text.push(OverlayTextLine { x: pad_x + 2.0, y: *cur_y, text: chevron.into(), fg, bg });
+        text.push(OverlayTextLine {
+            x: (pad_x + 2.0 + text_px(2, cell_w)).round(),
+            y: *cur_y,
+            text: s.label().into(),
+            fg,
+            bg,
+        });
+        self.zones.push(HitZone { rect: r, hit: SidebarHit::ToggleSection(s) });
+        *cur_y += h;
+        !folded
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -121,7 +205,7 @@ impl SidebarLayout {
         cell_h: f32,
         tabs: &[SidebarTabItem<'_>],
         theme_name: &str,
-        _jcode_home: Option<&PathBuf>,
+        opts: &SidebarOpts,
         pal: &StudioPalette,
         rects: &mut Vec<OverlayRect>,
         text: &mut Vec<OverlayTextLine>,
@@ -129,7 +213,7 @@ impl SidebarLayout {
         self.bounds = area;
         self.zones.clear();
 
-        if area.width < 80.0 || area.height < 80.0 {
+        if area.width < 8.0 || area.height < 80.0 {
             return;
         }
 
@@ -138,7 +222,7 @@ impl SidebarLayout {
         let aw = area.width.round();
         let ah = area.height.round();
 
-        // Sidebar panel background + 1px right hairline border.
+        // Sidebar panel background + 1px right hairline border (accent while resizing).
         rects.push(OverlayRect {
             x: ax,
             y: ay,
@@ -147,14 +231,20 @@ impl SidebarLayout {
             color: pal.sidebar_bg,
             alpha: 1.0,
         });
+        let (edge_w, edge_col) = if opts.edge_active { (2.0, pal.accent) } else { (1.0, pal.border) };
         rects.push(OverlayRect {
-            x: ax + aw - 1.0,
+            x: ax + aw - edge_w,
             y: ay,
-            width: 1.0,
+            width: edge_w,
             height: ah,
-            color: pal.border,
+            color: edge_col,
             alpha: 1.0,
         });
+
+        if aw < sidebar_geom::RAIL_RENDER_MAX {
+            self.build_rail(ax, ay, aw, ah, cell_w, cell_h, opts, pal, rects, text);
+            return;
+        }
 
         let pad_x = (ax + 10.0).round();
         let inner_w = (aw - 21.0).max(40.0);
@@ -162,11 +252,14 @@ impl SidebarLayout {
         let row_h = (cell_h + 6.0).round().max(20.0);
         let mut cur_y = (ay + 10.0).round();
         let limit_y = (ay + ah - row_h - 12.0).round();
+        let hover_bg = pal.hover_on(pal.sidebar_bg);
+        let text_y = |y: f32, h: f32| (y + (h - cell_h) * 0.5).round().max(y + 1.0);
 
-        // Primary CTA button: `+ New Thread`
+        // Primary CTA button `+ New Thread`, with a collapse chevron button to its right.
         let cta_h = (cell_h + 8.0).round().max(24.0);
         if cur_y + cta_h < limit_y {
-            let cta_rect = PaneRect::new(pad_x, cur_y, inner_w, cta_h);
+            let chev_w = cta_h;
+            let cta_rect = PaneRect::new(pad_x, cur_y, (inner_w - chev_w - 4.0).max(20.0), cta_h);
             rects.push(OverlayRect {
                 x: cta_rect.x,
                 y: cta_rect.y,
@@ -183,159 +276,206 @@ impl SidebarLayout {
                 color: pal.pill_active_bg,
                 alpha: 1.0,
             });
-            let label: String = "+ New Thread".chars().take(max_chars).collect();
+            let cta_chars = ((cta_rect.width - 12.0) / cell_w).floor().max(1.0) as usize;
             text.push(OverlayTextLine {
                 x: (cta_rect.x + 8.0).round(),
-                y: (cur_y + (cta_h - cell_h) * 0.5).round().max(cur_y + 1.0),
-                text: label,
+                y: text_y(cur_y, cta_h),
+                text: ellipsize("+ New Thread", cta_chars),
                 fg: pal.text_primary,
                 bg: pal.pill_active_bg,
             });
             self.zones.push(HitZone { rect: cta_rect, hit: SidebarHit::NewSession });
+
+            let chev = PaneRect::new(pad_x + inner_w - chev_w, cur_y, chev_w, cta_h);
+            let inner = if is_hover(opts.hover, chev) { hover_bg } else { pal.sidebar_bg };
+            chrome::rounded_outline(rects, chev, pal.border, inner);
+            text.push(OverlayTextLine {
+                x: (chev.x + (chev_w - cell_w) * 0.5).round(),
+                y: text_y(cur_y, cta_h),
+                text: "\u{00ab}".into(),
+                fg: pal.text_muted,
+                bg: inner,
+            });
+            self.zones.push(HitZone { rect: chev, hit: SidebarHit::ToggleCollapse });
             cur_y += cta_h + 14.0;
         }
 
-        // Section 0: PROJECTS (owned by workspace/projects.rs).
-        if let Some(view) = self.projects.take() {
-            let metrics =
-                SectionMetrics { pad_x, inner_w, row_h, cell_w, cell_h, limit_y };
-            let mut zones = Vec::new();
-            cur_y = projects::build_section(&view, &metrics, cur_y, pal, rects, text, &mut zones);
-            self.zones.extend(zones.into_iter().map(|(rect, hit)| HitZone { rect, hit }));
-            self.projects = Some(view);
-        }
-
-        // Section 1: WORKSPACES
-        if cur_y + cell_h + 4.0 < limit_y {
-            text.push(OverlayTextLine {
-                x: pad_x,
-                y: cur_y,
-                text: "THREADS".chars().take(max_chars).collect(),
-                fg: pal.text_muted,
-                bg: pal.sidebar_bg,
-            });
-            cur_y += (cell_h + 6.0).round();
-
-            for tab in tabs.iter().take(6) {
-                if cur_y + row_h >= limit_y {
-                    break;
+        // Section 0: PROJECTS (rows owned by workspace/projects.rs).
+        if self.projects.is_some() && cur_y + cell_h + 4.0 < limit_y {
+            let open = self.header(
+                SidebarSection::Projects, opts, pad_x, inner_w, &mut cur_y, cell_w, cell_h, pal,
+                rects, text,
+            );
+            if open {
+                if let Some(view) = self.projects.take() {
+                    let metrics = SectionMetrics {
+                        pad_x,
+                        inner_w,
+                        row_h,
+                        cell_w,
+                        cell_h,
+                        limit_y,
+                        draw_header: false,
+                    };
+                    let mut zones = Vec::new();
+                    cur_y = projects::build_section(&view, &metrics, cur_y, pal, rects, text, &mut zones);
+                    self.zones.extend(zones.into_iter().map(|(rect, hit)| HitZone { rect, hit }));
+                    self.projects = Some(view);
                 }
-                let r = PaneRect::new(pad_x, cur_y, inner_w, row_h);
-                let bg = if tab.active { pal.pill_active_bg } else { pal.sidebar_bg };
-                if tab.active {
-                    rects.push(OverlayRect {
-                        x: r.x,
-                        y: r.y,
-                        width: r.width,
-                        height: r.height,
-                        color: bg,
-                        alpha: 1.0,
-                    });
-                    rects.push(OverlayRect {
-                        x: r.x,
-                        y: r.y + 3.0,
-                        width: 2.0,
-                        height: (r.height - 6.0).max(1.0),
-                        color: pal.accent,
-                        alpha: 1.0,
-                    });
-                }
-                let dot = if tab.has_unread {
-                    "*"
-                } else if tab.active {
-                    ">"
-                } else {
-                    "-"
-                };
-                let split_suffix = if tab.pane_count > 1 {
-                    format!(" [{}]", tab.pane_count)
-                } else {
-                    String::new()
-                };
-                let raw = format!("{dot} {}{}", tab.title, split_suffix);
-                let line: String = raw.chars().take(max_chars).collect();
-                text.push(OverlayTextLine {
-                    x: (r.x + 8.0).round(),
-                    y: (cur_y + (row_h - cell_h) * 0.5).round().max(cur_y + 1.0),
-                    text: line,
-                    fg: if tab.active { pal.text_primary } else { pal.text_muted },
-                    bg,
-                });
-                self.zones.push(HitZone { rect: r, hit: SidebarHit::SelectTab(tab.index) });
-                cur_y += row_h + 2.0;
+            } else {
+                cur_y += 4.0;
             }
-            cur_y += 10.0;
         }
 
-        // Section 2: RECENT SESSIONS (live from ~/.jcode/sessions/)
+        // Section 1: THREADS (open tabs).
+        if cur_y + cell_h + 4.0 < limit_y {
+            let open = self.header(
+                SidebarSection::Threads, opts, pad_x, inner_w, &mut cur_y, cell_w, cell_h, pal,
+                rects, text,
+            );
+            if open {
+                for tab in tabs.iter().take(6) {
+                    if cur_y + row_h >= limit_y {
+                        break;
+                    }
+                    let r = PaneRect::new(pad_x, cur_y, inner_w, row_h);
+                    let hovered = is_hover(opts.hover, r);
+                    let bg = if tab.active {
+                        pal.pill_active_bg
+                    } else if hovered {
+                        hover_bg
+                    } else {
+                        pal.sidebar_bg
+                    };
+                    if tab.active || hovered {
+                        chrome::rounded_rect(rects, r, bg);
+                    }
+                    if tab.active {
+                        chrome::fill(
+                            rects,
+                            PaneRect::new(r.x, r.y + 3.0, 2.0, (r.height - 6.0).max(1.0)),
+                            pal.accent,
+                        );
+                    }
+                    let dot = if tab.has_unread {
+                        "*"
+                    } else if tab.active {
+                        ">"
+                    } else {
+                        "-"
+                    };
+                    let left = format!("{dot} {}", tab.title);
+                    let right =
+                        if tab.pane_count > 1 { format!("[{}]", tab.pane_count) } else { String::new() };
+                    let (line, rcol) = split_row(&left, &right, max_chars);
+                    let ty = text_y(cur_y, row_h);
+                    let fg = if tab.active { pal.text_primary } else { pal.text_muted };
+                    text.push(OverlayTextLine { x: (r.x + 8.0).round(), y: ty, text: line, fg, bg });
+                    if let Some(col) = rcol {
+                        text.push(OverlayTextLine {
+                            x: (r.x + 8.0 + text_px(col, cell_w)).round(),
+                            y: ty,
+                            text: right,
+                            fg: pal.text_faint(),
+                            bg,
+                        });
+                    }
+                    self.zones.push(HitZone { rect: r, hit: SidebarHit::SelectTab(tab.index) });
+                    cur_y += row_h + 2.0;
+                }
+                cur_y += 10.0;
+            } else {
+                cur_y += 4.0;
+            }
+        }
+
+        // Section 2: RECENT sessions for the active project.
         self.rebuild_recent_if_dirty();
-        if !self.recent_rows.is_empty() && cur_y + cell_h + row_h < limit_y {
-            text.push(OverlayTextLine {
-                x: pad_x,
-                y: cur_y,
-                text: "RECENT".chars().take(max_chars).collect(),
-                fg: pal.text_muted,
-                bg: pal.sidebar_bg,
-            });
-            cur_y += (cell_h + 6.0).round();
-
-            for (id, label) in &self.recent_rows {
-                if cur_y + row_h >= limit_y {
-                    break;
+        if !self.recent_rows.is_empty() && cur_y + cell_h + 4.0 < limit_y {
+            let open = self.header(
+                SidebarSection::Recent, opts, pad_x, inner_w, &mut cur_y, cell_w, cell_h, pal,
+                rects, text,
+            );
+            if open {
+                let rows = std::mem::take(&mut self.recent_rows);
+                for row in &rows {
+                    if cur_y + row_h >= limit_y {
+                        break;
+                    }
+                    let r = PaneRect::new(pad_x, cur_y, inner_w, row_h);
+                    let hovered = is_hover(opts.hover, r);
+                    let bg = if hovered { hover_bg } else { pal.sidebar_bg };
+                    if hovered {
+                        chrome::rounded_rect(rects, r, bg);
+                    }
+                    let age = if row.updated > 0 {
+                        sidebar_geom::short_age(opts.now_secs.saturating_sub(row.updated))
+                    } else {
+                        String::new()
+                    };
+                    let (line, rcol) = split_row(&row.label, &age, max_chars);
+                    let ty = text_y(cur_y, row_h);
+                    let fg = if hovered { pal.text_primary } else { pal.text_muted };
+                    text.push(OverlayTextLine { x: (r.x + 8.0).round(), y: ty, text: line, fg, bg });
+                    if let Some(col) = rcol {
+                        text.push(OverlayTextLine {
+                            x: (r.x + 8.0 + text_px(col, cell_w)).round(),
+                            y: ty,
+                            text: age,
+                            fg: pal.text_faint(),
+                            bg,
+                        });
+                    }
+                    self.zones.push(HitZone {
+                        rect: r,
+                        hit: SidebarHit::ResumeSession(row.id.clone()),
+                    });
+                    cur_y += row_h + 1.0;
                 }
-                let r = PaneRect::new(pad_x, cur_y, inner_w, row_h);
-                let line: String = label.chars().take(max_chars).collect();
-                text.push(OverlayTextLine {
-                    x: (r.x + 2.0).round(),
-                    y: (cur_y + (row_h - cell_h) * 0.5).round().max(cur_y + 1.0),
-                    text: line,
-                    fg: pal.text_muted,
-                    bg: pal.sidebar_bg,
-                });
-                self.zones.push(HitZone {
-                    rect: r,
-                    hit: SidebarHit::ResumeSession(id.clone()),
-                });
-                cur_y += row_h + 1.0;
+                self.recent_rows = rows;
+                cur_y += 10.0;
+            } else {
+                cur_y += 4.0;
             }
-            cur_y += 10.0;
         }
 
-        // Section 3: VIEWS (compact flat list)
+        // Section 3: VIEWS (compact flat list).
         if cur_y + cell_h + 4.0 < limit_y {
-            text.push(OverlayTextLine {
-                x: pad_x,
-                y: cur_y,
-                text: "VIEWS".chars().take(max_chars).collect(),
-                fg: pal.text_muted,
-                bg: pal.sidebar_bg,
-            });
-            cur_y += (cell_h + 6.0).round();
-
-            let views = [
-                ("Sessions", InfoKind::Sessions),
-                ("Tasks", InfoKind::Tasks),
-                ("Images", InfoKind::Graphics),
-                ("Settings", InfoKind::Customize),
-            ];
-            for (label, kind) in views {
-                if cur_y + row_h >= limit_y {
-                    break;
+            let open = self.header(
+                SidebarSection::Views, opts, pad_x, inner_w, &mut cur_y, cell_w, cell_h, pal,
+                rects, text,
+            );
+            if open {
+                let views = [
+                    ("Sessions", InfoKind::Sessions),
+                    ("Tasks", InfoKind::Tasks),
+                    ("Images", InfoKind::Graphics),
+                    ("Settings", InfoKind::Customize),
+                ];
+                for (label, kind) in views {
+                    if cur_y + row_h >= limit_y {
+                        break;
+                    }
+                    let r = PaneRect::new(pad_x, cur_y, inner_w, row_h);
+                    let hovered = is_hover(opts.hover, r);
+                    let bg = if hovered { hover_bg } else { pal.sidebar_bg };
+                    if hovered {
+                        chrome::rounded_rect(rects, r, bg);
+                    }
+                    text.push(OverlayTextLine {
+                        x: (r.x + 8.0).round(),
+                        y: text_y(cur_y, row_h),
+                        text: ellipsize(label, max_chars),
+                        fg: if hovered { pal.text_primary } else { pal.text_muted },
+                        bg,
+                    });
+                    self.zones.push(HitZone { rect: r, hit: SidebarHit::OpenView(kind) });
+                    cur_y += row_h + 1.0;
                 }
-                let r = PaneRect::new(pad_x, cur_y, inner_w, row_h);
-                text.push(OverlayTextLine {
-                    x: (r.x + 6.0).round(),
-                    y: (cur_y + (row_h - cell_h) * 0.5).round().max(cur_y + 1.0),
-                    text: label.chars().take(max_chars).collect(),
-                    fg: pal.text_muted,
-                    bg: pal.sidebar_bg,
-                });
-                self.zones.push(HitZone { rect: r, hit: SidebarHit::OpenView(kind) });
-                cur_y += row_h + 1.0;
             }
         }
 
-        // Bottom theme selector line pinned cleanly at footer of sidebar
+        // Bottom theme selector line pinned at the footer.
         let footer_r = PaneRect::new(pad_x, (ay + ah - row_h - 6.0).round(), inner_w, row_h);
         rects.push(OverlayRect {
             x: footer_r.x,
@@ -345,14 +485,154 @@ impl SidebarLayout {
             color: pal.border,
             alpha: 1.0,
         });
-        let theme_lbl: String = format!("Theme: {theme_name}").chars().take(max_chars).collect();
         text.push(OverlayTextLine {
             x: (footer_r.x + 4.0).round(),
             y: (footer_r.y + (row_h - cell_h) * 0.5).round().max(footer_r.y + 2.0),
-            text: theme_lbl,
+            text: ellipsize(&format!("Theme: {theme_name}"), max_chars),
             fg: pal.text_muted,
             bg: pal.sidebar_bg,
         });
         self.zones.push(HitZone { rect: footer_r, hit: SidebarHit::CycleTheme });
+    }
+
+    /// Slim icon rail: expand chevron, new thread, section icons, settings at the bottom.
+    #[allow(clippy::too_many_arguments)]
+    fn build_rail(
+        &mut self,
+        ax: f32,
+        ay: f32,
+        aw: f32,
+        ah: f32,
+        cell_w: f32,
+        cell_h: f32,
+        opts: &SidebarOpts,
+        pal: &StudioPalette,
+        rects: &mut Vec<OverlayRect>,
+        text: &mut Vec<OverlayTextLine>,
+    ) {
+        let btn = (cell_h + 12.0).round().max(26.0).min((aw - 8.0).max(8.0));
+        let bx = (ax + (aw - 1.0 - btn) * 0.5).round();
+        let mut y = (ay + 10.0).round();
+        let icon = |zones: &mut Vec<HitZone>,
+                        rects: &mut Vec<OverlayRect>,
+                        text: &mut Vec<OverlayTextLine>,
+                        y: f32,
+                        glyph: &str,
+                        hit: SidebarHit,
+                        primary: bool| {
+            let r = PaneRect::new(bx, y, btn, btn);
+            let hovered = is_hover(opts.hover, r);
+            let bg = match (primary, hovered) {
+                (true, _) => pal.pill_active_bg,
+                (false, true) => pal.hover_on(pal.sidebar_bg),
+                (false, false) => pal.sidebar_bg,
+            };
+            let border = if primary { pal.border_focus } else if hovered { pal.border } else { bg };
+            chrome::rounded_outline(rects, r, border, bg);
+            let chars = glyph.chars().count();
+            text.push(OverlayTextLine {
+                x: (r.x + (btn - text_px(chars, cell_w)) * 0.5).round(),
+                y: (r.y + (btn - cell_h) * 0.5).round(),
+                text: glyph.to_string(),
+                fg: if primary || hovered { pal.text_primary } else { pal.text_muted },
+                bg,
+            });
+            zones.push(HitZone { rect: r, hit });
+        };
+        let step = btn + 6.0;
+        let bottom = ay + ah - btn - 8.0;
+        icon(&mut self.zones, rects, text, y, "\u{00bb}", SidebarHit::ToggleCollapse, false);
+        y += step;
+        icon(&mut self.zones, rects, text, y, "+", SidebarHit::NewSession, true);
+        y += step + 8.0;
+        for s in SidebarSection::ALL {
+            if y + btn >= bottom - 6.0 {
+                break;
+            }
+            icon(&mut self.zones, rects, text, y, s.glyph(), SidebarHit::ExpandTo(s), false);
+            y += step;
+        }
+        chrome::fill(rects, PaneRect::new(bx, (bottom - 5.0).round(), btn, 1.0), pal.border);
+        icon(
+            &mut self.zones,
+            rects,
+            text,
+            bottom.round(),
+            "S",
+            SidebarHit::OpenView(InfoKind::Customize),
+            false,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workspace::theme::StudioProfile;
+
+    fn build(w: f32, opts: &SidebarOpts) -> (SidebarLayout, Vec<OverlayTextLine>) {
+        let pal = StudioProfile::default().palette();
+        let mut sb = SidebarLayout { recent_dirty: false, ..Default::default() };
+        sb.recent_gen = threads::generation();
+        let tabs = [SidebarTabItem {
+            index: 0,
+            title: "Repo F:\\jcode+ (jcode+ = Alacritty fork hosting the jcode coding agent)",
+            active: true,
+            has_unread: false,
+            pane_count: 2,
+        }];
+        let (mut rects, mut text) = (Vec::new(), Vec::new());
+        sb.build(PaneRect::new(0.0, 30.0, w, 700.0), 8.0, 16.0, &tabs, "T3", opts, &pal, &mut rects, &mut text);
+        (sb, text)
+    }
+
+    #[test]
+    fn wide_rows_use_width_with_ellipsis_and_right_column() {
+        let opts = SidebarOpts::default();
+        let (_, narrow) = build(192.0, &opts);
+        let (_, wide) = build(420.0, &opts);
+        let row = |t: &[OverlayTextLine]| t.iter().find(|l| l.text.starts_with("> Repo")).unwrap().text.clone();
+        let (n, w) = (row(&narrow), row(&wide));
+        assert!(n.ends_with(".."), "{n}");
+        assert!(w.chars().count() > n.chars().count() + 15, "{w}");
+        // Pane count goes right-aligned only once there is room.
+        assert!(!narrow.iter().any(|l| l.text == "[2]"));
+        assert!(wide.iter().any(|l| l.text == "[2]"));
+    }
+
+    #[test]
+    fn headers_fold_and_hit_test() {
+        let mut opts = SidebarOpts::default();
+        let (sb, text) = build(220.0, &opts);
+        assert!(text.iter().any(|l| l.text == "Settings"));
+        let hdr = sb.zones.iter().find(|z| z.hit == SidebarHit::ToggleSection(SidebarSection::Views)).unwrap();
+        let (cx, cy) = (hdr.rect.x + 4.0, hdr.rect.y + 4.0);
+        assert_eq!(sb.hit_test(cx, cy), Some(SidebarHit::ToggleSection(SidebarSection::Views)));
+        opts.folded[3] = true;
+        let (_, text) = build(220.0, &opts);
+        assert!(!text.iter().any(|l| l.text == "Settings"));
+        assert!(text.iter().any(|l| l.text == "VIEWS"));
+        assert!(sb.zones.iter().any(|z| z.hit == SidebarHit::ToggleCollapse));
+    }
+
+    #[test]
+    fn rail_renders_icons() {
+        let (sb, text) = build(sidebar_geom::RAIL_W, &SidebarOpts::default());
+        for s in SidebarSection::ALL {
+            assert!(sb.zones.iter().any(|z| z.hit == SidebarHit::ExpandTo(s)));
+        }
+        assert!(sb.zones.iter().any(|z| z.hit == SidebarHit::ToggleCollapse));
+        assert!(sb.zones.iter().any(|z| z.hit == SidebarHit::OpenView(InfoKind::Customize)));
+        assert!(!text.iter().any(|l| l.text.contains("Repo")));
+    }
+
+    #[test]
+    fn split_row_right_aligns_when_wide() {
+        let (l, c) = split_row("a long thread summary title", "2h", 30);
+        assert_eq!(c, Some(28));
+        assert!(l.chars().count() <= 27);
+        let (l, c) = split_row("a long thread summary title", "2h", 12);
+        assert_eq!(c, None);
+        assert_eq!(l.chars().count(), 12);
     }
 }
