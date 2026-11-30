@@ -616,6 +616,8 @@ pub struct StudioProfile {
     /// Reasoning effort last picked in the effort dropdown (`/effort <level>`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_effort: Option<String>,
+    /// Chrome icon style (Settings "Icons"); older configs default to Symbols.
+    pub icons: crate::workspace::icons::IconStyle,
 }
 
 impl Default for StudioProfile {
@@ -637,6 +639,7 @@ impl Default for StudioProfile {
             ui_scale: 1.0,
             last_model: None,
             last_effort: None,
+            icons: crate::workspace::icons::IconStyle::Symbols,
         }
     }
 }

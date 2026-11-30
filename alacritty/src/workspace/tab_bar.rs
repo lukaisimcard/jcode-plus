@@ -4,6 +4,7 @@
 use crate::display::color::Rgb;
 use crate::display::{OverlayRect, OverlayTextLine};
 use crate::workspace::chrome::{ellipsize, glass_button, glossy_bar, is_hover, mix, rounded_rect, text_px, GlassState};
+use crate::workspace::icons::{self, Icon};
 use crate::workspace::layout::PaneRect;
 use crate::workspace::theme::StudioPalette;
 
@@ -206,7 +207,7 @@ impl TabBarLayout {
             } else if hovered {
                 rounded_rect(rects, r, fill);
             }
-            let lw = text_px(label.chars().count(), cw);
+            let lw = text_px(icons::cells(label), cw);
             text.push(OverlayTextLine {
                 x: (r.x + (r.width - lw) * 0.5).round(),
                 y: text_y,
@@ -233,12 +234,14 @@ impl TabBarLayout {
             win_w - EDGE_PAD
         };
         let left_limit = toggle.x + toggle.width + cw * 12.0;
+        let new_label = icons::labeled(Icon::NewThread.glyph(), "New thread", 24);
+        let split_label = icons::labeled(Icon::Split.prefix(), "Split", 16);
         let actions: [(&str, TabBarHit, Rgb); 2] = [
-            ("+ New thread", TabBarHit::NewTerminalTab, pal.text_primary),
-            ("Split", TabBarHit::SplitRight, pal.text_muted),
+            (&new_label, TabBarHit::NewTerminalTab, pal.text_primary),
+            (&split_label, TabBarHit::SplitRight, pal.text_muted),
         ];
         for (label, hit, fg) in actions {
-            let w = (text_px(label.chars().count(), cw) + 16.0).round();
+            let w = (text_px(icons::cells(label), cw) + 16.0).round();
             if right_x - w < left_limit {
                 break;
             }
@@ -305,8 +308,8 @@ impl TabBarLayout {
         }
         let max_x = right_x - 8.0;
         for chip in p.chips {
-            let title = ellipsize(chip.title, 16);
-            let label_chars = title.chars().count() + usize::from(chip.has_unread) * 2;
+            let title = icons::labeled(chip_icon(chip.kind_tag).prefix(), chip.title, 18);
+            let label_chars = icons::cells(&title) + usize::from(chip.has_unread) * 2;
             let close_w = (cw + 8.0).round();
             let w = (10.0 + text_px(label_chars, cw) + 6.0 + close_w).round();
             if cur_x + w > max_x {
@@ -350,7 +353,7 @@ impl TabBarLayout {
                 text.push(OverlayTextLine {
                     x: (close.x + (close_w - cw) * 0.5).round(),
                     y: text_y,
-                    text: "\u{00d7}".into(),
+                    text: Icon::Close.compact().into(),
                     fg: if close_hover { pal.danger } else { pal.text_muted },
                     bg: fill,
                 });
@@ -363,6 +366,18 @@ impl TabBarLayout {
             });
             cur_x += w + 4.0;
         }
+    }
+}
+
+/// Tab icon from the pane kind tag (`Pane::kind_tag`: empty for jcode terminals).
+fn chip_icon(kind_tag: &str) -> Icon {
+    match kind_tag.trim() {
+        "[S]" => Icon::Sessions,
+        "[T]" => Icon::Tasks,
+        "[I]" => Icon::Images,
+        "[C]" => Icon::Settings,
+        "[D]" => Icon::Diagnostics,
+        _ => Icon::Thread,
     }
 }
 

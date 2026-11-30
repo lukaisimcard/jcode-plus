@@ -8,6 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::Value;
 
 use crate::display::{OverlayRect, OverlayTextLine};
+use crate::workspace::icons::{self, Icon};
 use crate::workspace::layout::PaneRect;
 use crate::workspace::theme::{StudioPalette, StudioProfile};
 
@@ -310,6 +311,8 @@ impl InfoPane {
                     ("Pane Headers", on_off(p.show_pane_headers).to_string(), "Show/hide per-pane studio card title bars", "custom:headers"),
                     ("Window Opacity", format!("{:.0}%", p.opacity * 100.0), "Cycle opacity (100% / 95% / 90% / 85%)", "custom:opacity"),
                     ("ConPTY Wheel Mode", if ctx.alt_scroll_locked { "Scrollback" } else { "App Mouse" }.to_string(), "Toggle whether mouse wheel scrolls jcode vs raw scrollback", "custom:wheel"),
+                    ("Icons", p.icons.label().to_string(), "Cycle chrome icons (Emoji / Symbols / Off)", "custom:icons"),
+                    ("jcode Emoji", on_off(icons::jcode_emoji()).to_string(), "jcode [display] emoji (backs up config.toml, applies to new threads)", "custom:jcode_emoji"),
                     ("Save Studio Config", "studio.toml".to_string(), "Persist theme, font, and layout settings to disk", "custom:save"),
                 ];
                 for (setting, value, desc, action) in items {
@@ -492,11 +495,12 @@ impl InfoPane {
         } else {
             format!("{}  \u{00b7}  {hints}", self.status_hint)
         };
-        let title_chars = title.chars().count() + 1;
+        let title = icons::labeled(icons::info_icon(self.kind).prefix(), title, max_cols.saturating_sub(1));
+        let title_chars = icons::cells(&title) + 1;
         text.push(OverlayTextLine {
             x: rect.x,
             y: rect.y,
-            text: truncate_chars(&format!(" {title}"), max_cols),
+            text: format!(" {title}"),
             fg: if focused { fg } else { pal.text_muted },
             bg: header_bg,
         });
@@ -573,17 +577,42 @@ impl InfoPane {
             let mut line = String::from("  ");
             for (i, cell) in row.cells.iter().enumerate() {
                 let w = self.col_widths.get(i).copied().unwrap_or(16);
-                line.push_str(&pad_clip(cell, w));
+                match self.cell_icon(row, i) {
+                    Some(icon) => line.push_str(&pad_clip(&icons::labeled(icon, cell, w), w)),
+                    None => line.push_str(&pad_clip(cell, w)),
+                }
                 line.push_str("  ");
             }
             text.push(OverlayTextLine {
                 x: rect.x,
                 y,
-                text: truncate_chars(&line, max_cols),
+                text: icons::clip_cells(&line, max_cols),
                 fg: if is_sel { fg } else { pal.text_primary * 0.85 + pal.pane_bg * 0.15 },
                 bg: row_bg,
             });
         }
+    }
+
+    /// Decorative icon drawn before a cell (render only, so filtering and copy see plain text).
+    fn cell_icon(&self, row: &InfoRow, col: usize) -> Option<&'static str> {
+        let icon = match (self.kind, col) {
+            (InfoKind::Tasks, 1) => match row.cells.get(1).map(String::as_str) {
+                Some("completed" | "done") => Icon::Success,
+                Some("in_progress" | "running") => Icon::Running,
+                Some("blocked" | "failed") => Icon::Warning,
+                _ => return None,
+            },
+            (InfoKind::Sessions, 0) => Icon::Thread,
+            (InfoKind::Customize, 0) => match row.payload.as_deref()? {
+                "custom:theme" | "custom:accent" => Icon::Theme,
+                "custom:sidebar" | "custom:topbar" | "custom:statusbar" | "custom:headers" => Icon::Views,
+                "custom:icons" => Icon::Skills,
+                "custom:save" => Icon::Save,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        Some(icon.prefix()).filter(|s| !s.is_empty())
     }
 }
 
@@ -615,8 +644,17 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
 }
 
 fn pad_clip(s: &str, width: usize) -> String {
-    let mut out: String = s.chars().take(width).collect();
-    let len = out.chars().count();
+    // Cell-aware so wide icons never shift the following columns.
+    let mut out = String::new();
+    let mut len = 0;
+    for c in s.chars() {
+        let w = icons::cells(c.encode_utf8(&mut [0; 4]));
+        if len + w > width {
+            break;
+        }
+        len += w;
+        out.push(c);
+    }
     if len < width {
         out.extend(std::iter::repeat_n(' ', width - len));
     }

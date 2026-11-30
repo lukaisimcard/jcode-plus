@@ -5,7 +5,8 @@
 
 use crate::display::color::Rgb;
 use crate::display::{OverlayRect, OverlayTextLine};
-use crate::workspace::chrome::{ellipsize, glass_button, glossy_bar, is_hover, mix, rounded_rect, text_px, GlassState};
+use crate::workspace::chrome::{glass_button, glossy_bar, is_hover, mix, rounded_rect, text_px, GlassState};
+use crate::workspace::icons::{self, Icon};
 use crate::workspace::layout::PaneRect;
 use crate::workspace::theme::StudioPalette;
 
@@ -100,19 +101,27 @@ impl StatusBarLayout {
 
         // Right side, laid out right to left.
         let mut right_x = (win_w - 6.0).round();
-        let save_label = if p.just_saved { "Saved" } else { "Save" };
+        let save_label = if p.just_saved {
+            icons::labeled(Icon::Success.prefix(), "Saved", 12)
+        } else {
+            icons::labeled(Icon::Save.prefix(), "Save", 12)
+        };
         let save_fg = if p.just_saved { pal.success } else { pal.text_muted };
-        let theme_label = p.theme_name.unwrap_or("");
+        let settings_label = icons::labeled(Icon::Settings.prefix(), "Settings", 16);
+        let theme_label = match p.theme_name.filter(|t| !t.is_empty()) {
+            Some(t) => icons::labeled(Icon::Theme.prefix(), t, 24),
+            None => String::new(),
+        };
         let buttons: [(&str, StatusBarHit, Rgb); 3] = [
-            (save_label, StatusBarHit::SaveStudio, save_fg),
-            ("Settings", StatusBarHit::OpenSettings, pal.text_muted),
-            (theme_label, StatusBarHit::CycleTheme, pal.text_muted),
+            (&save_label, StatusBarHit::SaveStudio, save_fg),
+            (&settings_label, StatusBarHit::OpenSettings, pal.text_muted),
+            (&theme_label, StatusBarHit::CycleTheme, pal.text_muted),
         ];
         for (label, hit, fg) in buttons {
             if label.is_empty() {
                 continue;
             }
-            let w = (text_px(label.chars().count(), cw) + 12.0).round();
+            let w = (text_px(icons::cells(label), cw) + 12.0).round();
             if right_x - w < win_w * 0.35 {
                 break;
             }
@@ -141,13 +150,13 @@ impl StatusBarLayout {
         // Passive info: model and counts.
         let mut info: Vec<(String, Rgb)> = Vec::new();
         if let Some(m) = p.model.filter(|m| !m.is_empty()) {
-            info.push((ellipsize(m, 28), pal.text_muted));
+            info.push((icons::labeled(Icon::Model.prefix(), m, 30), pal.text_muted));
         }
         let ws = if p.tab_count == 1 { "1 thread".to_string() } else { format!("{} threads", p.tab_count) };
         let panes = if p.pane_count == 1 { "1 pane".to_string() } else { format!("{} panes", p.pane_count) };
-        info.push((format!("{ws} \u{00b7} {panes}"), faint));
+        info.push((icons::labeled(Icon::Pane.prefix(), &format!("{ws} \u{00b7} {panes}"), 40), faint));
         for (label, fg) in info {
-            let w = text_px(label.chars().count(), cw) + 12.0;
+            let w = text_px(icons::cells(&label), cw) + 12.0;
             if right_x - w < win_w * 0.45 {
                 break;
             }
@@ -162,7 +171,7 @@ impl StatusBarLayout {
             return;
         }
         let branch = p.git_branch.filter(|b| !b.is_empty());
-        let branch_chars = branch.map_or(0, |b| b.chars().count().min(24) + 4);
+        let branch_chars = branch.map_or(0, |b| b.chars().count().min(24) + 5);
         if let Some(path) = p.project_path.filter(|s| !s.is_empty()) {
             let path_max = avail.saturating_sub(branch_chars).max(4);
             let shown = ellipsize_left(path, path_max);
@@ -173,7 +182,7 @@ impl StatusBarLayout {
         if let Some(b) = branch {
             if (cur_x + text_px(4, cw)) < right_x {
                 let room = ((right_x - cur_x - 8.0) / cw).floor().max(0.0) as usize;
-                let label = ellipsize(&format!("\u{2387} {b}"), room.min(26));
+                let label = icons::labeled(Icon::GitBranch.glyph(), b, room.min(27));
                 text.push(OverlayTextLine { x: cur_x, y: text_y, text: label, fg: faint, bg });
             }
         }
@@ -220,7 +229,9 @@ mod tests {
         bar.build(&params, &pal, &mut rects, &mut text);
         assert!(text.iter().any(|t| t.text == "F:\\jcode+"));
         assert!(text.iter().any(|t| t.text.contains("main")));
-        assert!(text.iter().any(|t| t.text == "claude-opus"));
+        assert!(text.iter().any(|t| t.text.ends_with("claude-opus")));
+        assert!(text.iter().any(|t| t.text == "\u{2442} main"));
+        assert!(text.iter().any(|t| t.text == "\u{2699} Settings"));
         assert!(bar.zones.iter().any(|z| z.hit == StatusBarHit::SaveStudio));
         assert!(bar.zones.iter().any(|z| z.hit == StatusBarHit::OpenSettings));
         assert!(bar.zones.iter().any(|z| z.hit == StatusBarHit::CycleTheme));

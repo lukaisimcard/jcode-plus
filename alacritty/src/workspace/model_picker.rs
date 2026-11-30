@@ -14,6 +14,7 @@ use crate::workspace::{PaneKind, SpawnOptions, Workspace};
 use crate::workspace::chrome;
 use crate::workspace::dropdown::{Dropdown, DropdownEvent, DropdownItem};
 use crate::workspace::effort_picker::{self, EffortPicker};
+use crate::workspace::icons::{self, Icon};
 use crate::workspace::layout::PaneRect;
 use crate::workspace::models::{self, ModelCatalog, STALE_AFTER, SharedCatalog};
 use crate::workspace::theme::{StudioPalette, StudioProfile};
@@ -167,6 +168,12 @@ pub fn model_command(model: &str) -> Vec<u8> {
     format!("/model {model}\r").into_bytes()
 }
 
+/// Cells taken by the model icon plus its gap (0 when icons are off).
+fn icon_slot() -> usize {
+    let icon = Icon::Model.prefix();
+    if icon.is_empty() { 0 } else { icons::cells(icon) + 1 }
+}
+
 impl ModelPicker {
     pub fn is_open(&self) -> bool {
         self.dropdown.open || self.effort.is_open()
@@ -227,7 +234,7 @@ impl ModelPicker {
 
     /// Width to reserve in the top bar for the effort + model pills.
     pub fn desired_width(&mut self, provider: Option<&str>, model: Option<&str>, cw: f32) -> f32 {
-        let chars = self.cached_label(provider, model).0.chars().count().min(40) + 2;
+        let chars = self.cached_label(provider, model).0.chars().count().min(40) + 2 + icon_slot();
         (chars as f32 * cw.max(1.0) + 16.0).round() + PILL_GAP + EffortPicker::desired_width(cw)
     }
 
@@ -259,7 +266,8 @@ impl ModelPicker {
         let pad = 8.0;
         // The fixed-width effort pill takes the left part of the slot.
         let model_room = slot.width - EffortPicker::desired_width(cw) - PILL_GAP;
-        let max_chars = (((model_room - pad * 2.0) / cw1).floor() as usize).saturating_sub(2);
+        let slot_cells = icon_slot();
+        let max_chars = (((model_room - pad * 2.0) / cw1).floor() as usize).saturating_sub(2 + slot_cells);
         if max_chars < 4 {
             self.pill = None;
             self.effort.pill = None;
@@ -270,15 +278,24 @@ impl ModelPicker {
             shown.pop();
             shown.push('~');
         }
-        let arrow = if self.dropdown.open { "^" } else { "v" };
-        let w = ((shown.chars().count() + 2) as f32 * cw1 + pad * 2.0).round().min(model_room);
+        let arrow = icons::dropdown_arrow(self.dropdown.open);
+        let w = ((shown.chars().count() + 2 + slot_cells) as f32 * cw1 + pad * 2.0).round().min(model_room);
         let pill = PaneRect::new((slot.x + slot.width - w).round(), slot.y, w, slot.height);
         let hovered = pill.contains(self.cursor.0, self.cursor.1);
         let bg = if self.dropdown.open || hovered { pal.pill_active_bg } else { pal.pill_bg };
         let border = if self.dropdown.open { pal.border_focus } else { pal.border };
         chrome::rounded_outline(rects, pill, border, bg);
+        if slot_cells > 0 {
+            text.push(OverlayTextLine {
+                x: (pill.x + pad).round(),
+                y: text_y,
+                text: Icon::Model.prefix().into(),
+                fg: pal.accent,
+                bg,
+            });
+        }
         text.push(OverlayTextLine {
-            x: (pill.x + pad).round(),
+            x: (pill.x + pad + slot_cells as f32 * cw1).round(),
             y: text_y,
             text: shown,
             fg: pal.text_primary,
@@ -754,7 +771,8 @@ mod tests {
         }
         let per_frame = start.elapsed() / 1000;
         eprintln!("pills: {} rects, {} text lines, {per_frame:?}/frame", r.len(), t.len());
-        assert!(r.len() <= 40 && t.len() <= 4, "rects={} text={}", r.len(), t.len());
+        // 5 text lines: model icon, label, arrow, effort label, effort arrow.
+        assert!(r.len() <= 40 && t.len() <= 5, "rects={} text={}", r.len(), t.len());
         assert!(per_frame < std::time::Duration::from_micros(500), "{per_frame:?}");
     }
 }

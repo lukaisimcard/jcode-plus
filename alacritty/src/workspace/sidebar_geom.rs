@@ -57,16 +57,6 @@ impl SidebarSection {
             Self::Views => "VIEWS",
         }
     }
-
-    /// Single-letter rail glyph (font independent).
-    pub fn glyph(self) -> &'static str {
-        match self {
-            Self::Projects => "P",
-            Self::Threads => "T",
-            Self::Recent => "R",
-            Self::Views => "V",
-        }
-    }
 }
 
 pub fn is_folded(profile: &StudioProfile, s: SidebarSection) -> bool {

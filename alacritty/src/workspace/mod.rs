@@ -30,11 +30,13 @@ use crate::workspace::layout::{
 use crate::workspace::sidebar::{SidebarHit, SidebarLayout, SidebarTabItem};
 use crate::workspace::status_bar::{StatusBarHit, StatusBarLayout};
 use crate::workspace::tab_bar::{TabBarHit, TabBarLayout, TabChip, TabSortMode};
+use crate::workspace::icons::Icon;
 use crate::workspace::theme::StudioProfile;
 
 pub mod chrome;
 pub mod dropdown;
 pub mod effort_picker;
+pub mod icons;
 pub mod info_pane;
 pub mod layout;
 pub mod model_picker;
@@ -1012,6 +1014,20 @@ impl Workspace {
                 self.alt_scroll_locked = !self.alt_scroll_locked;
                 true
             },
+            "custom:icons" => {
+                self.profile.icons = self.profile.icons.next();
+                true
+            },
+            "custom:jcode_emoji" => {
+                let hint = match icons::toggle_jcode_emoji() {
+                    Ok(on) => format!("jcode emoji {}: open a new thread to apply", if on { "on" } else { "off" }),
+                    Err(e) => format!("jcode config not saved: {e}"),
+                };
+                if let Some(Pane { kind: PaneKind::Info(info), .. }) = self.active_pane_mut() {
+                    info.status_hint = hint;
+                }
+                true
+            },
             "custom:save" => {
                 let _ = self.profile.save();
                 self.save_flash_until = Some(Instant::now() + Duration::from_secs(2));
@@ -1025,6 +1041,7 @@ impl Workspace {
     /// split dividers, bottom customizer bar, and Info/Customize views).
     pub fn build_overlay(&mut self, window_size: &SizeInfo, _config: &UiConfig) -> WorkspaceRenderOverlay {
         self.sync_thread_titles();
+        icons::set_style(self.profile.icons);
         if self.is_stock_single_terminal() {
             return WorkspaceRenderOverlay::default();
         }
@@ -1198,12 +1215,17 @@ impl Workspace {
                 });
 
                 let text_y = (hdr_rect.y + (hdr_rect.height - ch) * 0.5).round().max(hdr_rect.y + 1.0);
-                let pane_title = self.panes.get(&pane_id).map(|p| p.title.as_str()).unwrap_or("jcode");
+                let pane = self.panes.get(&pane_id);
+                let pane_title = pane.map(|p| p.title.as_str()).unwrap_or("jcode");
+                let pane_icon = match pane.map(|p| &p.kind) {
+                    Some(PaneKind::Info(info)) => icons::info_icon(info.kind),
+                    _ => Icon::Thread,
+                };
 
                 // Right-aligned subtle icon buttons; background only on hover.
                 let btns = [
-                    ("\u{00d7}", PaneHeaderAction::Close(pane_id), pal.danger),
-                    ("\u{2191}", PaneHeaderAction::Detach(pane_id), pal.text_muted),
+                    (Icon::Close.glyph(), PaneHeaderAction::Close(pane_id), pal.danger),
+                    (Icon::Popout.glyph(), PaneHeaderAction::Detach(pane_id), pal.text_muted),
                     ("\u{2500}", PaneHeaderAction::SplitDown(pane_id), pal.text_muted),
                     ("\u{2502}", PaneHeaderAction::SplitRight(pane_id), pal.text_muted),
                 ];
@@ -1224,7 +1246,7 @@ impl Workspace {
                         (hdr_bg, pal.text_faint())
                     };
                     overlay.text.push(OverlayTextLine {
-                        x: (r.x + (btn_w - cw) * 0.5).round().max(r.x + 2.0),
+                        x: (r.x + (btn_w - chrome::text_px(icons::cells(sym), cw)) * 0.5).round().max(r.x + 1.0),
                         y: text_y,
                         text: sym.to_string(),
                         fg,
@@ -1248,7 +1270,7 @@ impl Workspace {
                 overlay.text.push(OverlayTextLine {
                     x: (title_x + cw * 2.0).round(),
                     y: text_y,
-                    text: chrome::ellipsize(pane_title, max_title_chars),
+                    text: icons::labeled(pane_icon.prefix(), pane_title, max_title_chars),
                     fg: if is_focused { pal.text_primary } else { pal.text_muted },
                     bg: hdr_bg,
                 });
@@ -2101,5 +2123,26 @@ mod tests {
         assert!(ws.apply_studio_action("custom:theme"));
         assert_ne!(ws.profile.theme, initial_theme);
         assert_eq!(StudioThemeId::T3Obsidian.next(), StudioThemeId::MidnightSlate);
+    }
+
+    #[test]
+    fn settings_icons_row_cycles_style() {
+        use crate::workspace::icons::IconStyle;
+        let mut ws = Workspace::from_initial_pane(test_info_pane("Main", InfoKind::Customize));
+        let start = ws.profile.icons;
+        let mut seen = vec![start];
+        for _ in 0..3 {
+            assert!(ws.apply_studio_action("custom:icons"));
+            seen.push(ws.profile.icons);
+        }
+        assert_eq!(ws.profile.icons, start);
+        for s in IconStyle::ALL {
+            assert!(seen.contains(&s));
+        }
+        let mut info = InfoPane::new(InfoKind::Customize);
+        info.refresh(&ws.info_snapshot());
+        let row = info.rows.iter().find(|r| r.payload.as_deref() == Some("custom:icons")).unwrap();
+        assert_eq!(row.cells[0], "Icons");
+        assert_eq!(row.cells[1], ws.profile.icons.label());
     }
 }

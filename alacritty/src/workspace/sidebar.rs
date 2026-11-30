@@ -5,7 +5,8 @@ use std::path::PathBuf;
 
 use crate::display::{OverlayRect, OverlayTextLine};
 use crate::event::EventProxy;
-use crate::workspace::chrome::{self, ellipsize, is_hover, text_px};
+use crate::workspace::chrome::{self, is_hover, text_px};
+use crate::workspace::icons::{self, Icon};
 use crate::workspace::info_pane::InfoKind;
 use crate::workspace::layout::PaneRect;
 use crate::workspace::projects::{self, ProjectHit, ProjectsView, SectionMetrics};
@@ -109,14 +110,24 @@ impl Default for SidebarLayout {
     }
 }
 
-/// `left` ellipsized to fit `max` chars, plus `right` right-aligned when there is room.
+/// Icon for a sidebar section (header prefix and rail button).
+fn section_icon(s: SidebarSection) -> Icon {
+    match s {
+        SidebarSection::Projects => Icon::Project,
+        SidebarSection::Threads => Icon::Thread,
+        SidebarSection::Recent => Icon::Recent,
+        SidebarSection::Views => Icon::Views,
+    }
+}
+
+/// `left` ellipsized to fit `max` cells, plus `right` right-aligned when there is room.
 fn split_row(left: &str, right: &str, max: usize) -> (String, Option<usize>) {
-    let rlen = right.chars().count();
+    let rlen = icons::cells(right);
     if !right.is_empty() && max >= AGE_MIN_CHARS {
         let room = max.saturating_sub(rlen + 1);
-        (ellipsize(left, room), Some(max - rlen))
+        (icons::clip_cells(left, room), Some(max - rlen))
     } else {
-        (ellipsize(left, max), None)
+        (icons::clip_cells(left, max), None)
     }
 }
 
@@ -182,13 +193,13 @@ impl SidebarLayout {
             chrome::rounded_rect(rects, r, bg);
         }
         let folded = opts.is_folded(s);
-        let chevron = if folded { "\u{25b8}" } else { "\u{25be}" };
+        let chevron = if folded { Icon::Folded.glyph() } else { Icon::Unfolded.glyph() };
         let fg = if hovered { pal.text_primary } else { pal.text_muted };
         text.push(OverlayTextLine { x: pad_x + 2.0, y: *cur_y, text: chevron.into(), fg, bg });
         text.push(OverlayTextLine {
             x: (pad_x + 2.0 + text_px(2, cell_w)).round(),
             y: *cur_y,
-            text: s.label().into(),
+            text: icons::labeled(section_icon(s).prefix(), s.label(), max),
             fg,
             bg,
         });
@@ -292,7 +303,7 @@ impl SidebarLayout {
             text.push(OverlayTextLine {
                 x: (cta_rect.x + 8.0).round(),
                 y: text_y(cur_y, cta_h),
-                text: ellipsize("+ New Thread", cta_chars),
+                text: icons::labeled(Icon::NewThread.glyph(), "New Thread", cta_chars),
                 fg: if st.glossy { st.primary_text } else { pal.text_primary },
                 bg: pal.pill_active_bg,
             });
@@ -309,7 +320,7 @@ impl SidebarLayout {
             text.push(OverlayTextLine {
                 x: (chev.x + (chev_w - cell_w) * 0.5).round(),
                 y: text_y(cur_y, cta_h),
-                text: "\u{00ab}".into(),
+                text: Icon::CollapseSidebar.glyph().into(),
                 fg: pal.text_muted,
                 bg: inner,
             });
@@ -374,12 +385,11 @@ impl SidebarLayout {
                             pal.accent,
                         );
                     }
-                    let dot = if tab.has_unread {
-                        "*"
-                    } else if tab.active {
-                        ">"
-                    } else {
-                        "-"
+                    let dot = match (tab.has_unread, icons::style()) {
+                        (true, _) => "\u{2022}",
+                        (false, icons::IconStyle::Off) if tab.active => ">",
+                        (false, icons::IconStyle::Off) => "-",
+                        (false, style) => Icon::Thread.get(style),
                     };
                     let left = format!("{dot} {}", tab.title);
                     let right =
@@ -464,12 +474,12 @@ impl SidebarLayout {
             );
             if open {
                 let views = [
-                    ("Sessions", InfoKind::Sessions),
-                    ("Tasks", InfoKind::Tasks),
-                    ("Images", InfoKind::Graphics),
-                    ("Settings", InfoKind::Customize),
+                    ("Sessions", InfoKind::Sessions, Icon::Sessions),
+                    ("Tasks", InfoKind::Tasks, Icon::Tasks),
+                    ("Images", InfoKind::Graphics, Icon::Images),
+                    ("Settings", InfoKind::Customize, Icon::Settings),
                 ];
-                for (label, kind) in views {
+                for (label, kind, icon) in views {
                     if cur_y + row_h >= limit_y {
                         break;
                     }
@@ -482,7 +492,7 @@ impl SidebarLayout {
                     text.push(OverlayTextLine {
                         x: (r.x + 8.0).round(),
                         y: text_y(cur_y, row_h),
-                        text: ellipsize(label, max_chars),
+                        text: icons::labeled(icon.prefix(), label, max_chars),
                         fg: if hovered { pal.text_primary } else { pal.text_muted },
                         bg,
                     });
@@ -512,7 +522,7 @@ impl SidebarLayout {
         text.push(OverlayTextLine {
             x: (footer_r.x + 4.0).round(),
             y: (footer_r.y + (row_h - cell_h) * 0.5).round().max(footer_r.y + 2.0),
-            text: ellipsize(&format!("Theme: {theme_name}"), max_chars),
+            text: icons::labeled(Icon::Theme.prefix(), &format!("Theme: {theme_name}"), max_chars),
             fg: pal.text_muted,
             bg: pal.sidebar_bg,
         });
@@ -553,7 +563,7 @@ impl SidebarLayout {
             };
             let border = if primary { pal.border_focus } else if hovered { pal.border } else { bg };
             chrome::rounded_outline(rects, r, border, bg);
-            let chars = glyph.chars().count();
+            let chars = icons::cells(glyph);
             text.push(OverlayTextLine {
                 x: (r.x + (btn - text_px(chars, cell_w)) * 0.5).round(),
                 y: (r.y + (btn - cell_h) * 0.5).round(),
@@ -565,15 +575,15 @@ impl SidebarLayout {
         };
         let step = btn + 6.0;
         let bottom = ay + ah - btn - 8.0;
-        icon(&mut self.zones, rects, text, y, "\u{00bb}", SidebarHit::ToggleCollapse, false);
+        icon(&mut self.zones, rects, text, y, Icon::ExpandSidebar.glyph(), SidebarHit::ToggleCollapse, false);
         y += step;
-        icon(&mut self.zones, rects, text, y, "+", SidebarHit::NewSession, true);
+        icon(&mut self.zones, rects, text, y, Icon::NewThread.glyph(), SidebarHit::NewSession, true);
         y += step + 8.0;
         for s in SidebarSection::ALL {
             if y + btn >= bottom - 6.0 {
                 break;
             }
-            icon(&mut self.zones, rects, text, y, s.glyph(), SidebarHit::ExpandTo(s), false);
+            icon(&mut self.zones, rects, text, y, section_icon(s).glyph(), SidebarHit::ExpandTo(s), false);
             y += step;
         }
         chrome::fill(rects, PaneRect::new(bx, (bottom - 5.0).round(), btn, 1.0), pal.border);
@@ -582,7 +592,7 @@ impl SidebarLayout {
             rects,
             text,
             bottom.round(),
-            "S",
+            Icon::Settings.glyph(),
             SidebarHit::OpenView(InfoKind::Customize),
             false,
         );
@@ -593,6 +603,7 @@ impl SidebarLayout {
 mod tests {
     use super::*;
     use crate::workspace::theme::StudioProfile;
+    use crate::workspace::icons::IconStyle;
 
     fn build(w: f32, opts: &SidebarOpts) -> (SidebarLayout, Vec<OverlayTextLine>) {
         let pal = StudioProfile::default().palette();
@@ -615,7 +626,7 @@ mod tests {
         let opts = SidebarOpts::default();
         let (_, narrow) = build(192.0, &opts);
         let (_, wide) = build(420.0, &opts);
-        let row = |t: &[OverlayTextLine]| t.iter().find(|l| l.text.starts_with("> Repo")).unwrap().text.clone();
+        let row = |t: &[OverlayTextLine]| t.iter().find(|l| l.text.contains(" Repo")).unwrap().text.clone();
         let (n, w) = (row(&narrow), row(&wide));
         assert!(n.ends_with(".."), "{n}");
         assert!(w.chars().count() > n.chars().count() + 15, "{w}");
@@ -628,14 +639,14 @@ mod tests {
     fn headers_fold_and_hit_test() {
         let mut opts = SidebarOpts::default();
         let (sb, text) = build(220.0, &opts);
-        assert!(text.iter().any(|l| l.text == "Settings"));
+        assert!(text.iter().any(|l| l.text.ends_with(" Settings")));
         let hdr = sb.zones.iter().find(|z| z.hit == SidebarHit::ToggleSection(SidebarSection::Views)).unwrap();
         let (cx, cy) = (hdr.rect.x + 4.0, hdr.rect.y + 4.0);
         assert_eq!(sb.hit_test(cx, cy), Some(SidebarHit::ToggleSection(SidebarSection::Views)));
         opts.folded[3] = true;
         let (_, text) = build(220.0, &opts);
-        assert!(!text.iter().any(|l| l.text == "Settings"));
-        assert!(text.iter().any(|l| l.text == "VIEWS"));
+        assert!(!text.iter().any(|l| l.text.ends_with(" Settings")));
+        assert!(text.iter().any(|l| l.text.ends_with("VIEWS")));
         assert!(sb.zones.iter().any(|z| z.hit == SidebarHit::ToggleCollapse));
     }
 
@@ -649,6 +660,33 @@ mod tests {
         assert!(sb.zones.iter().any(|z| z.hit == SidebarHit::OpenView(InfoKind::Customize)));
         assert!(!text.iter().any(|l| l.text.contains("Repo")));
     }
+        // Rail shows real icons, not the old P/T/R/V/S letters, in every icon style.
+        for style in IconStyle::ALL {
+            icons::set_style(style);
+            let (_, text) = build(sidebar_geom::RAIL_W, &SidebarOpts::default());
+            if style != IconStyle::Off {
+                for s in SidebarSection::ALL {
+                    let g = section_icon(s).get(style);
+                    assert!(text.iter().any(|l| l.text == g), "{style:?} {s:?}");
+                }
+                assert!(!text.iter().any(|l| ["P", "T", "R", "V", "S"].contains(&l.text.as_str())));
+            }
+        }
+        icons::set_style(IconStyle::Symbols);
+    }
+
+    #[test]
+    fn icon_rows_fit_width_in_every_style() {
+        for style in IconStyle::ALL {
+            icons::set_style(style);
+            let (_, text) = build(192.0, &SidebarOpts::default());
+            let max = ((192.0f32 - 21.0 - 14.0) / 8.0).floor() as usize;
+            for l in &text {
+                assert!(icons::cells(&l.text) <= max + 2, "{style:?}: {}", l.text);
+            }
+            assert!(text.iter().any(|l| l.text.ends_with("New Thread")));
+        }
+        icons::set_style(IconStyle::Symbols);
 
     #[test]
     fn split_row_right_aligns_when_wide() {

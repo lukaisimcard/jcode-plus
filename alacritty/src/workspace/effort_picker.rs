@@ -270,7 +270,7 @@ impl EffortPicker {
         text.push(OverlayTextLine {
             x: (pill.x + pill.width - PAD - cw1).round(),
             y: text_y,
-            text: if open { "^".into() } else { "v".into() },
+            text: crate::workspace::icons::dropdown_arrow(open).into(),
             fg: pal.text_muted,
             bg,
         });
