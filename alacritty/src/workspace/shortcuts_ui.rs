@@ -817,7 +817,7 @@ impl Workspace {
             right.push(CL::Row(label, (*keys).to_string()));
         }
 
-        let col_cells = 46usize;
+        let col_cells = 52usize;
         let line_h = (ch + 3.0).round();
         let two = win_w >= ((2 * col_cells + 8) as f32 * cw);
         let cols: Vec<Vec<CL>> = if two {
