@@ -2,3 +2,7 @@ target
 jcode
 .jcode-plus
 target-gnu 
+
+# Local build directories and release output
+/target-*/
+/dist/

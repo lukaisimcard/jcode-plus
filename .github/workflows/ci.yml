@@ -1,37 +1,24 @@
 name: CI
 
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  build:
-    strategy:
-      matrix:
-        os: [windows-latest, windows-11-arm, macos-latest]
-
-    runs-on: ${{ matrix.os }}
-
+  windows:
+    name: Build and test (Windows)
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Stable
-        run: cargo test
-      - name: Stable (no default features)
-        run: cargo test -p alacritty_terminal --no-default-features
-      - name: Oldstable
-        run: |
-          rustup default $(cat Cargo.toml | grep "rust-version" | sed 's/.*"\(.*\)".*/\1/')
-          cargo test
-      - name: Clippy
-        run: |
-          rustup component add clippy
-          cargo clippy --all-targets
-  check-macos-x86_64:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install target
-        run: rustup update && rustup target add x86_64-apple-darwin
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - name: Build
-        run: cargo build --target=x86_64-apple-darwin
+        run: cargo build --locked -p alacritty --bin jcode-plus
+      - name: Test
+        run: cargo test --locked -p alacritty --bin jcode-plus
+      - name: Test terminal core
+        run: cargo test --locked -p alacritty_terminal

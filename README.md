@@ -1,114 +1,190 @@
 <p align="center">
-    <img width="200" alt="Alacritty Logo" src="https://raw.githubusercontent.com/alacritty/alacritty/master/extra/logo/compat/alacritty-term%2Bscanlines.png">
+  <img src="extra/logo/jcode-plus-256.png" width="128" alt="jcode+ logo">
 </p>
 
-<h1 align="center">Alacritty - A fast, cross-platform, OpenGL terminal emulator</h1>
+<h1 align="center">jcode+</h1>
 
 <p align="center">
-  <img alt="Alacritty - A fast, cross-platform, OpenGL terminal emulator"
-       src="https://raw.githubusercontent.com/alacritty/alacritty/master/extra/promo/alacritty-readme.png">
+  A GPU-accelerated Windows workspace for the <a href="https://github.com/1jehuang/jcode">jcode</a> coding agent, built on <a href="https://github.com/alacritty/alacritty">Alacritty</a>.
 </p>
 
-## About
+<p align="center">
+  <a href="../../releases/latest"><img alt="Download" src="https://img.shields.io/badge/download-latest%20release-black?style=flat-square"></a>
+  <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-black?style=flat-square">
+  <img alt="Rust" src="https://img.shields.io/badge/rust-1.85%2B-black?style=flat-square&logo=rust">
+  <a href="#license"><img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-black?style=flat-square"></a>
+</p>
 
-Alacritty is a modern terminal emulator that comes with sensible defaults, but
-allows for extensive [configuration](#configuration). By integrating with other
-applications, rather than reimplementing their functionality, it manages to
-provide a flexible set of [features](./docs/features.md) with high performance.
-The supported platforms currently consist of BSD, Linux, macOS and Windows.
+<p align="center">
+  <img src="docs/screenshots/split.png" alt="jcode+ with two jcode agents side by side" width="100%">
+</p>
 
-The software is considered to be at a **beta** level of readiness; there are
-a few missing features and bugs to be fixed, but it is already used by many as
-a daily driver.
+jcode+ wraps jcode in a native desktop shell: tabs, split panes, a thread and project
+sidebar, model and effort pickers, inline images, voice prompting and a theme studio, all
+rendered on the GPU by Alacritty's OpenGL renderer. Every pane is a real terminal running a
+real `jcode` process, so nothing about the agent changes. You just get a better place to run
+several of them.
 
-Precompiled binaries are available from the [GitHub releases page](https://github.com/alacritty/alacritty/releases).
+## Contents
 
-Join [`#alacritty`] on libera.chat if you have questions or looking for a quick help.
-
-[`#alacritty`]: https://web.libera.chat/gamja/?channels=#alacritty
+- [Features](#features)
+- [Screenshots](#screenshots)
+- [Install](#install)
+- [Build from source](#build-from-source)
+- [Keyboard shortcuts](#keyboard-shortcuts)
+- [Voice prompting](#voice-prompting)
+- [Configuration](#configuration)
+- [Credits](#credits)
+- [License](#license)
 
 ## Features
 
-You can find an overview over the features available in Alacritty [here](./docs/features.md).
+**Workspace**
+- Tabs with browser-style dragging: reorder, tear off into a new window, drop onto another window to merge.
+- Binary split panes (`Ctrl+Shift+\` / `Ctrl+Shift+-`), focus and swap with the arrow keys, pop a pane out to its own window.
+- Save and restore the whole workspace (windows, tabs, splits and jcode threads) on launch.
 
-## Further information
+**Agent integration**
+- Sidebar with **Projects**, **Threads** (LLM-summarised titles), **Recent** and **Usage** (live rate limits for every connected account).
+- Model and reasoning-effort pickers in the top bar, remembered per profile.
+- Per-pane composer footer with **Stop** and **Queue / Send**, plus busy state from jcode's title.
+- Finish notifications: when a long turn ends in a pane you are not watching you get a native toast, an unread dot and a jump shortcut.
+- Copy jcode code blocks and diffs raw (no gutters or line numbers), or pick one from a numbered list.
 
-- [Announcing Alacritty, a GPU-Accelerated Terminal Emulator](https://jwilm.io/blog/announcing-alacritty/) January 6, 2017
-- [A talk about Alacritty at the Rust Meetup January 2017](https://www.youtube.com/watch?v=qHOdYO3WUTk) January 19, 2017
-- [Alacritty Lands Scrollback, Publishes Benchmarks](https://jwilm.io/blog/alacritty-lands-scrollback/) September 17, 2018
+**Rendering**
+- Kitty graphics protocol: inline images and Mermaid diagrams from jcode render in place.
+- Bundled Windows Terminal ConPTY, so images and modern escape sequences survive the Windows console layer.
+- Survives GPU resets and driver updates by rebuilding the GL context instead of crashing.
 
-## Installation
+**Voice prompting**
+- `Ctrl+Alt+D` or the status-bar mic dictates into the focused jcode prompt, with a live transcript and input-level meter.
+- Choose the microphone, engine (Windows online dictation or offline), language and pause length in Settings.
 
-Alacritty can be installed by using various package managers on Linux, BSD,
-macOS and Windows.
+**Look and feel**
+- T3 Code inspired chrome with nine built-in themes and a **Theme Studio** (HSV editor, live preview, import / export / share codes).
+- Independent terminal zoom and UI scale, window opacity, monochrome or emoji icon sets.
+- Every shortcut is rebindable in **Settings > Keyboard Shortcuts**.
 
-Prebuilt binaries for macOS and Windows can also be downloaded from the
-[GitHub releases page](https://github.com/alacritty/alacritty/releases).
+## Screenshots
 
-For everyone else, the detailed instructions to install Alacritty can be found
-[here](INSTALL.md).
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/settings.png" alt="Settings, including the voice options"><br><sub><b>Settings</b>: everything is one click away, including the new voice options.</sub></td>
+    <td width="50%"><img src="docs/screenshots/theme-studio.png" alt="Theme Studio"><br><sub><b>Theme Studio</b>: built-in themes, your own themes, share codes.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/voice.png" alt="Voice prompting"><br><sub><b>Voice prompting</b>: live level meter while you talk to jcode.</sub></td>
+    <td width="50%"><img src="docs/screenshots/single.png" alt="A single jcode pane"><br><sub><b>One agent, full window</b>: sidebar with projects, threads and usage.</sub></td>
+  </tr>
+</table>
 
-### Requirements
+## Install
 
-- At least OpenGL ES 2.0
-- [Windows] ConPTY support (Windows 10 version 1809 or higher)
+1. Install [jcode](https://github.com/1jehuang/jcode) and make sure `jcode` is on your `PATH`
+   (or place `jcode.exe` next to `jcode-plus.exe`).
+2. Download `jcode-plus-<version>-windows-x64.zip` from the [latest release](../../releases/latest).
+3. Unzip anywhere and run `jcode-plus.exe`. It is portable: settings live in `.jcode-plus\` next to the executable.
+
+Requires Windows 10 1809 or newer and a GPU with OpenGL 3.3.
+
+## Build from source
+
+```powershell
+git clone <this repository> jcode-plus
+cd jcode-plus
+
+# Optimised build with the bundled ConPTY next to the binary (MSVC toolchain)
+powershell -ExecutionPolicy Bypass -File scripts\build-release.ps1 -Toolchain msvc -Out dist
+
+# or with the GNU toolchain
+powershell -ExecutionPolicy Bypass -File scripts\build-release.ps1 -Toolchain gnu -Out dist
+
+# Tests
+cargo test -p alacritty --bin jcode-plus
+```
+
+Set `JCODE_PLUS_SHELL_ONLY=1` to open plain shells instead of jcode.
+
+## Keyboard shortcuts
+
+Press `Ctrl+/` in the app for the full cheat sheet. The most used defaults:
+
+| Action | Shortcut |
+| --- | --- |
+| New tab / close pane | `Ctrl+Shift+T` / `Ctrl+Shift+W` |
+| Next / previous tab | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
+| Split right / down | `Ctrl+Shift+\` / `Ctrl+Shift+-` |
+| Move focus between panes | `Ctrl+Shift+Arrows` |
+| Pop pane out to a window | `Ctrl+Shift+D` |
+| Toggle sidebar | `Ctrl+Shift+B` |
+| Settings | `Ctrl+,` |
+| Choose model / effort | `Ctrl+Shift+M` / `Ctrl+Shift+E` |
+| Stop response / queue message | `Ctrl+Shift+X` / `Ctrl+Shift+Q` |
+| Dictate a prompt | `Ctrl+Alt+D` |
+| Copy last code block / pick one | `Ctrl+Alt+Y` / `Ctrl+Shift+P` |
+| Copy inline image | `Ctrl+Shift+Y` |
+| Jump to the last finished agent | `Ctrl+Alt+J` |
+| Terminal zoom | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
+
+## Voice prompting
+
+Press `Ctrl+Alt+D` (or click **Dictate** in the status bar) in a jcode pane, speak, and
+press it again to stop. Each finished phrase is typed into the prompt without pressing
+Enter, so you can review it first (or turn on **Voice Auto-send**).
+
+| Setting | What it does |
+| --- | --- |
+| Voice Microphone | Cycles through your input devices. The chosen mic becomes the Windows default only while dictating and is restored afterwards. |
+| Voice Engine | **Auto** uses Windows online dictation and falls back to the offline recogniser. **Windows only** or **Offline** force one. |
+| Voice Language | Recogniser language, or the system language. |
+| Voice Pause | How much silence ends a phrase. Raise it if words get cut off. |
+| Voice Auto-send | Press Enter for you when you stop. |
+
+If you see *No speech recognized*, the message tells you why: a peak level near 0% means
+the selected microphone heard silence, so pick another one in **Settings > Voice
+Microphone**. For the most accurate engine, enable **Settings > Privacy & security >
+Speech > Online speech recognition** in Windows (the **Windows Speech** row opens it).
 
 ## Configuration
 
-You can find the documentation for Alacritty's configuration in `man 5
-alacritty`, or by looking at [the website] if you do not have the manpages
-installed.
+| File | Purpose |
+| --- | --- |
+| `.jcode-plus\studio.toml` | Theme, layout, zoom, shortcuts, voice settings |
+| `.jcode-plus\workspace.json` | Saved windows, tabs, splits and threads |
+| `.jcode-plus\themes\*.jcode-theme.toml` | Your custom themes |
+| `.jcode-plus\jcode+.toml` | Regular [Alacritty configuration](https://alacritty.org/config-alacritty.html) (fonts, colours, bindings) |
 
-[the website]: https://alacritty.org/config-alacritty.html
+The `.jcode-plus` folder sits next to `jcode-plus.exe`. When running from a source checkout
+it is created in the repository root.
 
-Alacritty doesn't create the config file for you, but it looks for one in the
-following locations:
+## Credits
 
-1. `$XDG_CONFIG_HOME/alacritty/alacritty.toml`
-2. `$XDG_CONFIG_HOME/alacritty.toml`
-3. `$HOME/.config/alacritty/alacritty.toml`
-4. `$HOME/.alacritty.toml`
-5. `/etc/alacritty/alacritty.toml`
+jcode+ stands on the shoulders of these projects and their contributors:
 
-On Windows, the config file will be looked for in:
+- **[Alacritty](https://github.com/alacritty/alacritty)** by Joe Wilm, Christian Duerr and
+  [all Alacritty contributors](https://github.com/alacritty/alacritty/graphs/contributors).
+  The terminal emulator, renderer and almost everything below the workspace layer are theirs.
+- **[jcode](https://github.com/1jehuang/jcode)** by [@1jehuang](https://github.com/1jehuang) and
+  [contributors](https://github.com/1jehuang/jcode/graphs/contributors), the coding agent that runs in every pane.
+- **[Windows Terminal](https://github.com/microsoft/terminal)** by Microsoft, for the bundled
+  ConPTY (`conpty.dll`, `OpenConsole.exe`, MIT licensed, see
+  [`alacritty_terminal/assets/conpty/NOTICE.txt`](alacritty_terminal/assets/conpty/NOTICE.txt)).
+- **[kitty](https://sw.kovidgoyal.net/kitty/graphics-protocol/)** by Kovid Goyal, for the
+  graphics protocol used for inline images.
+- **[T3 Code](https://github.com/pingdotgg/t3code)**, whose clean interface inspired the studio chrome.
 
-* `%APPDATA%\alacritty\alacritty.toml`
+### Contributors
 
-## Contributing
-
-A guideline about contributing to Alacritty can be found in the
-[`CONTRIBUTING.md`](CONTRIBUTING.md) file.
-
-## FAQ
-
-**_Is it really the fastest terminal emulator?_**
-
-Benchmarking terminal emulators is complicated. Alacritty uses
-[vtebench](https://github.com/alacritty/vtebench) to quantify terminal emulator
-throughput and manages to consistently score better than the competition using
-it. If you have found an example where this is not the case, please report a
-bug.
-
-Other aspects like latency or framerate and frame consistency are more difficult
-to quantify. Some terminal emulators also intentionally slow down to save
-resources, which might be preferred by some users.
-
-If you have doubts about Alacritty's performance or usability, the best way to
-quantify terminal emulators is always to test them with **your** specific
-usecases.
-
-**_Why isn't feature X implemented?_**
-
-Alacritty has many great features, but not every feature from every other
-terminal. This could be for a number of reasons, but sometimes it's just not a
-good fit for Alacritty. This means you won't find things like tabs or splits
-(which are best left to a window manager or [terminal multiplexer][tmux]) nor
-niceties like a GUI config editor.
-
-[tmux]: https://github.com/tmux/tmux
+Thanks to everyone who has contributed to jcode+. See the
+[contributors graph](../../graphs/contributors) for the full list. Issues and pull requests are
+welcome; please run `cargo test -p alacritty --bin jcode-plus` before opening one.
 
 ## License
 
-Alacritty is released under the [Apache License, Version 2.0].
+jcode+ is a fork of Alacritty and is released under the
+[Apache License 2.0](LICENSE-APACHE), the same license as Alacritty. Some crates in this
+workspace are dual licensed under [MIT](LICENSE-MIT) or Apache-2.0. Bundled third-party
+components keep their own licenses as noted above.
 
-[Apache License, Version 2.0]: https://github.com/alacritty/alacritty/blob/master/LICENSE-APACHE
+jcode+ is an independent project and is not affiliated with or endorsed by the Alacritty
+or jcode maintainers.

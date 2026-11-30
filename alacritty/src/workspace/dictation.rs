@@ -611,7 +611,9 @@ impl Workspace {
         let w = (text_px(label.chars().count(), cw) + 20.0).round();
         let h = (ch + 10.0).round();
         let x = ((win_w - w) * 0.5).max(4.0).round();
-        let y = (win_h - status_h - h - 10.0).round();
+        // Sit above the per-pane composer footer ("Ready ... Send") so neither covers the other.
+        let footer_h = ch + 12.0;
+        let y = (win_h - status_h - footer_h - h - 10.0).round();
         let bg = mix(pal.pill_bg, pal.window_bg, 0.15);
         let edge = if live { pal.danger } else { pal.warning };
         rounded_rect(&mut overlay.rects, PaneRect::new(x - 1.0, y - 1.0, w + 2.0, h + 2.0), edge);
