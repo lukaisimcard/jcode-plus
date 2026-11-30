@@ -19,7 +19,9 @@ if (-not $rel) {
 }
 "release $($rel.html_url)"
 $v = $Tag.TrimStart('v')
-foreach ($f in @("jcode-plus-$v-setup-x64.exe", "jcode-plus-$v-windows-x64-portable.zip")) {
+# Every artifact for this version in dist\ (Windows, plus any Linux/macOS ones copied in from CI).
+$files = Get-ChildItem (Join-Path $PSScriptRoot '..\dist') -File | Where-Object { $_.Name -like "jcode-plus-$v-*" -or $_.Name -like "jcode-plus_$($v)_*.deb" } | ForEach-Object Name
+foreach ($f in $files) {
     $path = Join-Path $PSScriptRoot "..\dist\$f"
     $existing = $rel.assets | Where-Object { $_.name -eq $f }
     if ($existing) { Invoke-RestMethod -Method Delete -Uri "$api/releases/assets/$($existing.id)" -Headers $h | Out-Null }

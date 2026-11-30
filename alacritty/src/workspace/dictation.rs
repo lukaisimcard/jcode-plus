@@ -366,8 +366,7 @@ fn lock(m: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
 }
 
 fn script_path() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    base.join("jcode-plus").join("dictate.ps1")
+    crate::config::jcode::local_data_dir().join("dictate.ps1")
 }
 
 fn ensure_script() -> std::io::Result<PathBuf> {
@@ -495,6 +494,9 @@ impl Workspace {
                 self.dictation.session = None;
             }
             return "Dictation stopped".into();
+        }
+        if !cfg!(windows) {
+            return "Voice dictation is only available on Windows for now".into();
         }
         let target = self.active_pane_id();
         let Some(PaneKind::Terminal(tp)) = self.panes.get(&target).map(|p| &p.kind) else {

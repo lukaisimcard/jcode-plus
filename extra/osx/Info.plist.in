@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>en</string>
+  <key>CFBundleExecutable</key>
+  <string>jcode-plus</string>
+  <key>CFBundleIdentifier</key>
+  <string>dev.jcode-plus</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>jcode+</string>
+  <key>CFBundleDisplayName</key>
+  <string>jcode+</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>@VERSION@</string>
+  <key>CFBundleVersion</key>
+  <string>@VERSION@</string>
+  <key>CFBundleSupportedPlatforms</key>
+  <array>
+    <string>MacOSX</string>
+  </array>
+  <key>CFBundleIconFile</key>
+  <string>jcode-plus.icns</string>
+  <key>LSApplicationCategoryType</key>
+  <string>public.app-category.developer-tools</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>10.12</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>NSMainNibFile</key>
+  <string></string>
+  <key>NSSupportsAutomaticGraphicsSwitching</key>
+  <true/>
+  <key>NSRequiresAquaSystemAppearance</key>
+  <string>NO</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>A program running in jcode+ would like to use AppleScript.</string>
+  <key>NSCameraUsageDescription</key>
+  <string>A program running in jcode+ would like to access the camera.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>A program running in jcode+ would like to access the microphone.</string>
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>jcode can read and edit projects in your Desktop folder.</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>jcode can read and edit projects in your Documents folder.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>jcode can read and edit projects in your Downloads folder.</string>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>A program running in jcode+ wants to access the local network.</string>
+</dict>
+</plist>

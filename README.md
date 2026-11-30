@@ -5,19 +5,19 @@
 <h1 align="center">jcode+</h1>
 
 <p align="center">
-  A GPU-accelerated Windows workspace for the <a href="https://github.com/1jehuang/jcode">jcode</a> coding agent, built on <a href="https://github.com/alacritty/alacritty">Alacritty</a>.
+  A GPU-accelerated desktop workspace for Windows, macOS and Linux for the <a href="https://github.com/1jehuang/jcode">jcode</a> coding agent, built on <a href="https://github.com/alacritty/alacritty">Alacritty</a>.
 </p>
 
 <p align="center">
   <a href="../../releases/latest"><img alt="Download" src="https://img.shields.io/badge/download-latest%20release-black?style=flat-square"></a>
   <a href="../../actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/lukaisimcard/jcode-plus/ci.yml?branch=main&style=flat-square&label=CI"></a>
-  <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-black?style=flat-square">
+  <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-black?style=flat-square">
   <img alt="Rust" src="https://img.shields.io/badge/rust-1.85%2B-black?style=flat-square&logo=rust">
   <a href="#license"><img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-black?style=flat-square"></a>
 </p>
 
 <p align="center">
-  <b><a href="../../releases/latest">Download the installer or portable zip</a></b> ·
+  <b><a href="../../releases/latest">Download for Windows, macOS or Linux</a></b> ·
   <a href="#features">Features</a> ·
   <a href="#screenshots">Screenshots</a> ·
   <a href="#keyboard-shortcuts">Shortcuts</a>
@@ -51,7 +51,7 @@ several of them.
 - Tabs with browser-style dragging: reorder, tear off into a new window, drop onto another window to merge.
 - Binary split panes (`Ctrl+Shift+\` / `Ctrl+Shift+-`), focus and swap with the arrow keys, pop a pane out to its own window.
 - Save and restore the whole workspace (windows, tabs, splits and jcode threads) on launch.
-- Reopening a project picks up where you left off: its open tab, else its most recent jcode thread.
+- Clicking a project focuses its open tab or starts a fresh jcode session there. Earlier sessions are never resumed on their own: pick one from the sidebar to resume it.
 
 **Agent integration**
 - Sidebar with **Projects**, **Threads** (LLM-summarised titles), **Recent** and **Usage** (live rate limits for every connected account).
@@ -62,13 +62,13 @@ several of them.
 
 **Rendering**
 - Kitty graphics protocol: inline images and Mermaid diagrams from jcode render in place.
-- Bundled Windows Terminal ConPTY, so images and modern escape sequences survive the Windows console layer.
+- On Windows, a bundled Windows Terminal ConPTY, so images and modern escape sequences survive the console layer.
 - Survives GPU resets and driver updates by rebuilding the GL context instead of crashing.
 
 **Voice prompting**
 - `Ctrl+Alt+D` or the status-bar mic dictates into the focused jcode prompt, with an input-level meter.
 - Transcribed locally by [Whisper](https://github.com/ggml-org/whisper.cpp) (downloaded once, about 190 MB). Nothing leaves your PC.
-- Choose the microphone and engine (Whisper, Windows online, Windows offline) in Settings.
+- Choose the microphone and engine (Whisper, Windows online, Windows offline) in Settings. Voice prompting is Windows-only for now.
 
 **Look and feel**
 - T3 Code inspired chrome with nine built-in themes and a **Theme Studio** (HSV editor, live preview, import / export / share codes).
@@ -96,13 +96,36 @@ several of them.
 First install [jcode](https://github.com/1jehuang/jcode) and make sure `jcode` is on your `PATH`.
 Then grab jcode+ from the [latest release](../../releases/latest):
 
+**Windows** (10 1809 or newer)
+
 | Download | For |
 | --- | --- |
 | `jcode-plus-<version>-setup-x64.exe` | **Installer.** Installs for your user without admin rights (or for all users), adds Start menu and optional desktop shortcuts, and an uninstaller. Settings live in `%APPDATA%\jcode+`. |
 | `jcode-plus-<version>-windows-x64-portable.zip` | **Portable.** Unzip anywhere (a USB stick works) and run `jcode-plus.exe`. Settings stay in `.jcode-plus\` next to the executable. |
 
-Requires Windows 10 1809 or newer and a GPU with OpenGL 3.3. Windows SmartScreen may warn
-about an unsigned download the first time: choose **More info > Run anyway**.
+Windows SmartScreen may warn about an unsigned download the first time: choose
+**More info > Run anyway**.
+
+**macOS** (10.12 or newer, Apple silicon and Intel)
+
+| Download | For |
+| --- | --- |
+| `jcode-plus-<version>-macos-universal.dmg` | **Installer.** Open it and drag **jcode+** onto **Applications**. Settings live in `~/.config/jcode+`. |
+| `jcode-plus-<version>-macos-universal.zip` | **App only.** Unzip and run `jcode+.app` from anywhere. |
+
+The app is not notarised, so the first launch is blocked: right-click **jcode+** and choose
+**Open**, or run `xattr -dr com.apple.quarantine /Applications/jcode+.app`.
+
+**Linux** (x64 and arm64, X11 or Wayland)
+
+| Download | For |
+| --- | --- |
+| `jcode-plus_<version>_amd64.deb` / `_arm64.deb` | **Installer** for Debian, Ubuntu and derivatives: `sudo apt install ./jcode-plus_<version>_amd64.deb`. Adds `jcode-plus` to your `PATH` and the app menu. Settings live in `~/.config/jcode+`. |
+| `jcode-plus-<version>-linux-x64.tar.gz` / `-linux-arm64.tar.gz` | **Portable.** Extract anywhere and run `./jcode-plus`. Settings stay in `.jcode-plus/` next to the binary. Needs fontconfig, freetype and libxkbcommon from your distribution. |
+
+All platforms need a GPU with OpenGL 3.3. jcode+ looks for `jcode` on your `PATH` and, for apps
+started from the Dock or an app launcher, in `~/.local/bin`, `~/.cargo/bin`, `~/.jcode/bin`,
+`/opt/homebrew/bin` and `/usr/local/bin`.
 
 ## Build from source
 
@@ -121,6 +144,16 @@ powershell -ExecutionPolicy Bypass -File scripts\package.ps1 -Version 0.1.0
 
 # Tests
 cargo test -p alacritty --bin jcode-plus
+```
+
+On macOS or Linux (Linux needs `cmake pkg-config libfreetype6-dev libfontconfig1-dev
+libxcb-xfixes0-dev libxkbcommon-dev`, macOS needs the Xcode command line tools):
+
+```sh
+cargo build --release -p alacritty --bin jcode-plus   # target/release/jcode-plus
+
+# Release artifacts: .deb + portable tarball on Linux, universal .dmg + app zip on macOS
+scripts/package-unix.sh 0.1.0
 ```
 
 Set `JCODE_PLUS_SHELL_ONLY=1` to open plain shells instead of jcode.
@@ -179,8 +212,9 @@ Microphone**.
 | `themes\*.jcode-theme.toml` | Your custom themes |
 | `jcode+.toml` | Regular [Alacritty configuration](https://alacritty.org/config-alacritty.html) (fonts, colours, bindings) |
 
-These live in `%APPDATA%\jcode+` for installed copies and in `.jcode-plus\` next to
-`jcode-plus.exe` for the portable zip. When running from a source checkout they are in the
+These live in `%APPDATA%\jcode+` (Windows) or `~/.config/jcode+` (macOS and Linux, or
+`$XDG_CONFIG_HOME/jcode+`) for installed copies, and in `.jcode-plus` next to the executable
+for the portable zip or tarball. When running from a source checkout they are in the
 repository's `.jcode-plus\`.
 
 ## Credits

@@ -1,0 +1,19 @@
+[Desktop Entry]
+Type=Application
+TryExec=jcode-plus
+Exec=jcode-plus
+Icon=jcode-plus
+Terminal=false
+Categories=Development;System;TerminalEmulator;
+
+Name=jcode+
+GenericName=Coding agent workspace
+Comment=GPU-accelerated workspace for the jcode coding agent
+Keywords=jcode;agent;ai;terminal;
+StartupNotify=true
+StartupWMClass=jcode+
+Actions=New;
+
+[Desktop Action New]
+Name=New Window
+Exec=jcode-plus

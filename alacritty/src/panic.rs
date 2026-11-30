@@ -13,12 +13,9 @@ thread_local! {
     static RECOVERABLE: Cell<u32> = const { Cell::new(0) };
 }
 
-/// Persistent crash log: `%LOCALAPPDATA%\jcode-plus\crash.log` (falls back to `%TEMP%`).
+/// Persistent crash log: `crash.log` in [`crate::config::jcode::local_data_dir`].
 pub fn crash_log_path() -> std::path::PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("jcode-plus").join("crash.log")
+    crate::config::jcode::local_data_dir().join("crash.log")
 }
 
 fn open_crash_log() -> Option<std::fs::File> {

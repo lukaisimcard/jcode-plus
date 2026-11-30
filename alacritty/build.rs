@@ -23,10 +23,13 @@ fn main() {
     .write_bindings(GlobalGenerator, &mut file)
     .unwrap();
 
+    // Embed the Windows resources only when the target (not just the host) is Windows.
     #[cfg(windows)]
-    embed_resource::compile("./windows/alacritty.rc", embed_resource::NONE)
-        .manifest_required()
-        .unwrap();
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        embed_resource::compile("./windows/alacritty.rc", embed_resource::NONE)
+            .manifest_required()
+            .unwrap();
+    }
 }
 
 fn commit_hash() -> Option<String> {

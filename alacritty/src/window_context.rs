@@ -4,8 +4,6 @@ use std::error::Error;
 use std::fs::File;
 use std::io::Write;
 use std::mem;
-#[cfg(not(windows))]
-use std::os::unix::io::RawFd;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;

@@ -61,6 +61,21 @@ pub fn studio_config_dir() -> Option<PathBuf> {
     }
 }
 
+/// Per-user folder for caches and logs (`jcode-plus` inside `%LOCALAPPDATA%` on Windows,
+/// `~/Library/Application Support` on macOS, `$XDG_DATA_HOME` or `~/.local/share` elsewhere).
+pub fn local_data_dir() -> PathBuf {
+    #[cfg(windows)]
+    let base = env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    #[cfg(target_os = "macos")]
+    let base = home::home_dir().map(|h| h.join("Library").join("Application Support"));
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let base = env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| home::home_dir().map(|h| h.join(".local").join("share")));
+    base.unwrap_or_else(env::temp_dir).join("jcode-plus")
+}
+
 static NEXT_WINDOW_ID: AtomicU32 = AtomicU32::new(1);
 
 /// Allocate a unique id for a new terminal, exported as `KITTY_WINDOW_ID`.
@@ -106,10 +121,33 @@ pub fn default_program() -> Option<Program> {
         }
     }
 
-    let path = env::var_os("PATH")?;
     let pathext = env::var_os("PATHEXT");
-    find_in_path(JCODE_PROGRAM, &path, pathext.as_deref())
-        .map(|path| Program::Just(path.to_string_lossy().into_owned()))
+    if let Some(path) = env::var_os("PATH")
+        && let Some(found) = find_in_path(JCODE_PROGRAM, &path, pathext.as_deref())
+    {
+        return Some(Program::Just(found.to_string_lossy().into_owned()));
+    }
+
+    // Apps launched from Finder, the Dock or a desktop launcher do not inherit the login
+    // shell's PATH, so also try the usual install locations.
+    #[cfg(unix)]
+    {
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        if let Some(home) = home::home_dir() {
+            dirs.extend([
+                home.join(".local").join("bin"),
+                home.join(".cargo").join("bin"),
+                home.join(".jcode").join("bin"),
+                home.join("bin"),
+            ]);
+        }
+        dirs.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].map(PathBuf::from));
+        let extra = env::join_paths(dirs).ok()?;
+        find_in_path(JCODE_PROGRAM, &extra, None)
+            .map(|path| Program::Just(path.to_string_lossy().into_owned()))
+    }
+    #[cfg(not(unix))]
+    None
 }
 
 /// Search `program` in a `PATH`-style list, honoring `PATHEXT` on Windows.

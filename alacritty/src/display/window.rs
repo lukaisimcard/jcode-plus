@@ -48,7 +48,7 @@ use crate::display::SizeInfo;
 
 /// Window icon for `_NET_WM_ICON` property.
 #[cfg(all(feature = "x11", not(any(target_os = "macos", windows))))]
-const WINDOW_ICON: &[u8] = include_bytes!("../../extra/logo/jcode-plus-256.png");
+const WINDOW_ICON: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../extra/logo/jcode-plus-256.png"));
 
 /// This should match the definition of IDI_ICON from `alacritty.rc`.
 #[cfg(windows)]

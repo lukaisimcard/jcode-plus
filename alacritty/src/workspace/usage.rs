@@ -79,8 +79,7 @@ fn now_unix() -> u64 {
 }
 
 fn cache_path() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    base.join("jcode-plus").join("usage_cache.json")
+    crate::config::jcode::local_data_dir().join("usage_cache.json")
 }
 
 fn load_disk() -> State {
