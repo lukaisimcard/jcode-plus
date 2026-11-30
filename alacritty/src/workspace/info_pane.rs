@@ -357,7 +357,7 @@ impl InfoPane {
                     ("Bottom Status Bar", on_off(p.show_status_bar).to_string(), "Show/hide the bottom customizer & status strip", "custom:statusbar"),
                     ("Pane Headers", on_off(p.show_pane_headers).to_string(), "Show/hide per-pane studio card title bars", "custom:headers"),
                     ("Window Opacity", format!("{:.0}%", p.opacity * 100.0), "Cycle opacity (100% / 95% / 90% / 85%)", "custom:opacity"),
-                    ("ConPTY Wheel Mode", if ctx.alt_scroll_locked { "Scrollback" } else { "App Mouse" }.to_string(), "Toggle whether mouse wheel scrolls jcode vs raw scrollback", "custom:wheel"),
+                    ("Mouse Capture", if ctx.alt_scroll_locked { "Off (select text)" } else { "On (app gets mouse)" }.to_string(), "Off: click-drag selects text natively; the wheel still scrolls jcode", "custom:wheel"),
                     ("Icons", p.icons.label().to_string(), "Cycle chrome icons (Emoji / Symbols / Off)", "custom:icons"),
                     ("jcode Emoji", on_off(icons::jcode_emoji()).to_string(), "jcode [display] emoji (backs up config.toml, applies to new threads)", "custom:jcode_emoji"),
                     ("Keyboard Shortcuts", format!("{} custom", p.keybinds.len()), "View and change shortcuts (Ctrl+/ shows a cheat sheet)", "custom:shortcuts"),
@@ -381,9 +381,9 @@ impl InfoPane {
                     ("Workspaces Open", ctx.open_tabs.to_string(), "Ctrl+Shift+T new, Ctrl+Shift+D detach".to_string()),
                     ("Panes Open", ctx.open_panes.to_string(), "Ctrl+Shift+\\ or - to split".to_string()),
                     (
-                        "Alt-Screen Scroll",
-                        if ctx.alt_scroll_locked { "Raw Scrollback" } else { "App Mouse/Scroll" }.to_string(),
-                        "Alt+Shift+S toggles Windows ConPTY wheel mode".to_string(),
+                        "Mouse Capture",
+                        if ctx.alt_scroll_locked { "Off (select text)" } else { "On (app gets mouse)" }.to_string(),
+                        "Alt+Shift+S or the status bar Mouse pill toggles; wheel always scrolls jcode".to_string(),
                     ),
                     ("Graphics Protocol", "Kitty APC + U+10EEEE".to_string(), "OpenGL texture cache active".to_string()),
                 ];

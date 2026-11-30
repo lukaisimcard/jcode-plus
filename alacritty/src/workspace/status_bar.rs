@@ -44,6 +44,9 @@ pub struct StatusBarParams<'a> {
     /// Context meter of the focused jcode thread: label (`ctx 98.3k/400k 25%`) and fill
     /// fraction when the budget is known. Click opens the Tokens view.
     pub context: Option<(&'a str, Option<f64>)>,
+    /// Mouse capture state of terminal panes: `Some(true)` = app gets the mouse, `Some(false)`
+    /// = jcode+ keeps it for native selection. Click toggles. None hides the pill.
+    pub mouse_capture: Option<bool>,
 }
 
 #[derive(Clone, Debug)]
@@ -116,10 +119,17 @@ impl StatusBarLayout {
             Some(t) => icons::labeled(Icon::Theme.prefix(), t, 24),
             None => String::new(),
         };
-        let buttons: [(&str, StatusBarHit, Rgb); 3] = [
+        // Only the unusual state is shown: with capture off clicks no longer reach jcode.
+        let mouse_label = match p.mouse_capture {
+            Some(false) => "Mouse: select".to_string(),
+            _ => String::new(),
+        };
+        let mouse_fg = pal.warning;
+        let buttons: [(&str, StatusBarHit, Rgb); 4] = [
             (&save_label, StatusBarHit::SaveStudio, save_fg),
             (&settings_label, StatusBarHit::OpenSettings, pal.text_muted),
             (&theme_label, StatusBarHit::CycleTheme, pal.text_muted),
+            (&mouse_label, StatusBarHit::ToggleAltWheel, mouse_fg),
         ];
         for (label, hit, fg) in buttons {
             if label.is_empty() {
@@ -267,6 +277,7 @@ mod tests {
             hover: None,
             theme_name: Some("Aero Glass"),
             context: Some(("ctx 98.3k/400k 25%", Some(0.25))),
+            mouse_capture: Some(true),
         };
         bar.build(&params, &pal, &mut rects, &mut text);
         assert!(text.iter().any(|t| t.text == "F:\\jcode+"));
@@ -280,6 +291,7 @@ mod tests {
         assert!(bar.zones.iter().any(|z| z.hit == StatusBarHit::OpenSettings));
         assert!(bar.zones.iter().any(|z| z.hit == StatusBarHit::CycleTheme));
         assert!(!text.iter().any(|t| t.text.starts_with("Theme:")));
+        assert!(!text.iter().any(|t| t.text.starts_with("Mouse")), "capture on is not shown");
         let flat_rects = rects.len();
 
         // Glass themes draw a gradient bar (Aero: ghost pills, Frutiger: visible glossy
@@ -292,6 +304,34 @@ mod tests {
             assert!(rects.len() < 140, "{theme:?}: {} rects", rects.len());
         }
         assert!(bar.zones.iter().any(|z| z.hit == StatusBarHit::CycleTheme));
+    }
+
+    #[test]
+    fn mouse_capture_off_shows_clickable_pill() {
+        let pal = StudioThemeId::default().palette();
+        let mut bar = StatusBarLayout::default();
+        let (mut rects, mut text) = (Vec::new(), Vec::new());
+        let params = StatusBarParams {
+            window_width: 1200.0,
+            window_height: 800.0,
+            cell_w: 8.0,
+            cell_h: 16.0,
+            project_path: None,
+            git_branch: None,
+            model: None,
+            just_saved: false,
+            tab_count: 1,
+            pane_count: 1,
+            hover: None,
+            theme_name: None,
+            context: None,
+            mouse_capture: Some(false),
+        };
+        bar.build(&params, &pal, &mut rects, &mut text);
+        assert!(text.iter().any(|t| t.text == "Mouse: select"));
+        let zone = bar.zones.iter().find(|z| z.hit == StatusBarHit::ToggleAltWheel).unwrap();
+        let (x, y) = (zone.rect.x + 2.0, zone.rect.y + 2.0);
+        assert_eq!(bar.hit_test(x, y), Some(StatusBarHit::ToggleAltWheel));
     }
 
     #[test]

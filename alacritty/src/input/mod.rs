@@ -51,7 +51,10 @@ use crate::message_bar::{self, Message};
 use crate::scheduler::{Scheduler, TimerId, Topic};
 
 pub mod keyboard;
+pub mod wheel;
 pub mod win32_keys;
+
+use wheel::{WheelRoute, page_keys_for, wheel_route};
 
 /// Font size change interval in px.
 pub const FONT_SIZE_STEP: f32 = 1.;
@@ -87,7 +90,13 @@ pub trait ActionContext<T: EventListener> {
     fn pane_origin(&self) -> (f64, f64) {
         (0.0, 0.0)
     }
+    /// Mouse capture is off: jcode+ keeps the mouse (native selection) instead of reporting
+    /// it to the app. The wheel still scrolls alt-screen apps via keys.
     fn alt_scroll_locked(&self) -> bool {
+        false
+    }
+    /// The pane is running jcode (judged from its terminal title).
+    fn pane_is_jcode(&self) -> bool {
         false
     }
     fn copy_selection(&mut self, _ty: ClipboardType) {}
@@ -778,6 +787,7 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
         let width = f64::from(self.ctx.size_info().cell_width());
         let height = f64::from(self.ctx.size_info().cell_height());
 
+        let notch_lines = multiplier.max(1.) as f32;
         let multiplier = if self.ctx.mouse_mode() { 1. } else { multiplier };
 
         self.ctx.mouse_mut().accumulated_scroll.x += new_scroll_x_px * multiplier;
@@ -788,13 +798,28 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
 
         let is_scroll_up = new_scroll_y_px > 0.;
         let event = if is_scroll_up { MouseEvent::WheelUp } else { MouseEvent::WheelDown };
+        let route = wheel_route(
+            *self.ctx.terminal().mode(),
+            self.ctx.alt_scroll_locked(),
+            self.ctx.modifiers().state().shift_key(),
+            self.ctx.pane_is_jcode(),
+        );
 
         if lines != 0 && self.process_mouse_bindings(event) {
             // Repeat for remaining number of lines.
             for _ in 1..lines {
                 self.process_mouse_bindings(event);
             }
-        } else if self.ctx.mouse_mode() {
+        } else if route == WheelRoute::PageKeys {
+            // jcode maps Up/Down to prompt history, so arrow keys would never scroll its
+            // transcript. PageUp/PageDown always do: one wheel notch sends one page key.
+            let signed = if is_scroll_up { lines as f32 } else { -(lines as f32) };
+            let residual = &mut self.ctx.mouse_mut().page_scroll_residual;
+            let content = page_keys_for(residual, signed, notch_lines);
+            if !content.is_empty() {
+                self.ctx.write_to_pty(content);
+            }
+        } else if route == WheelRoute::Report {
             let code = if is_scroll_up { MOUSE_WHEEL_UP } else { MOUSE_WHEEL_DOWN };
             for _ in 0..lines {
                 self.mouse_report(code, ElementState::Pressed);
@@ -804,17 +829,7 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
             for _ in 0..columns {
                 self.mouse_report(code, ElementState::Pressed);
             }
-        } else if self
-            .ctx
-            .terminal()
-            .mode()
-            .contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL)
-            && !self.ctx.modifiers().state().shift_key()
-            || (cfg!(windows)
-                && self.ctx.terminal().mode().contains(TermMode::ALT_SCREEN)
-                && !self.ctx.alt_scroll_locked()
-                && !self.ctx.modifiers().state().shift_key())
-        {
+        } else if route == WheelRoute::ArrowKeys {
             // The chars here are the same as for the respective arrow keys.
             let line_cmd = if is_scroll_up { b'A' } else { b'B' };
             let column_cmd = if new_scroll_x_px > 0. { b'D' } else { b'C' };
@@ -839,7 +854,7 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
             }
 
             self.ctx.write_to_pty(content);
-        } else if lines != 0 {
+        } else if route == WheelRoute::Scrollback && lines != 0 {
             let lines = if is_scroll_up { lines as i32 } else { -(lines as i32) };
             self.ctx.scroll(Scroll::Delta(lines));
         }

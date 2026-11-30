@@ -420,7 +420,7 @@ pub static ACTIONS: &[ActionSpec] = &[
     spec(A::ZoomReset, "zoom_reset", "Reset terminal zoom", C::View, &["Ctrl+0"]),
     spec(A::UiScale, "ui_scale", "Cycle UI scale", C::View, &[]),
     spec(A::CycleTheme, "cycle_theme", "Next theme", C::View, &[]),
-    spec(A::ToggleWheelMode, "toggle_wheel_mode", "Toggle mouse wheel mode", C::View, &["Alt+Shift+S"]),
+    spec(A::ToggleWheelMode, "toggle_wheel_mode", "Toggle mouse capture (select text)", C::View, &["Alt+Shift+S"]),
     spec(A::ModelPicker, "model_picker", "Choose model", C::Agent, &["Ctrl+Shift+M"]),
     spec(A::EffortPicker, "effort_picker", "Choose reasoning effort", C::Agent, &["Ctrl+Shift+E"]),
     spec(A::StopResponse, "stop_response", "Stop jcode response", C::Agent, &["Ctrl+Shift+X"]),

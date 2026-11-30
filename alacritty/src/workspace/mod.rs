@@ -1496,6 +1496,7 @@ impl Workspace {
                 hover: self.hover_pos,
                 theme_name: Some(self.profile.theme_label()),
                 context: context.as_ref().map(|(l, f)| (l.as_str(), *f)),
+                mouse_capture: self.active_terminal_pane().map(|_| !self.alt_scroll_locked),
             };
             self.status_bar.build(
                 &params,

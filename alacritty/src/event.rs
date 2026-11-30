@@ -1018,6 +1018,10 @@ impl<'a, N: Notify + 'a, T: EventListener> input::ActionContext<T> for ActionCon
         self.alt_scroll_locked
     }
 
+    fn pane_is_jcode(&self) -> bool {
+        self.terminal.title().is_some_and(crate::input::wheel::title_is_jcode)
+    }
+
     fn scroll(&mut self, scroll: Scroll) {
         let old_offset = self.terminal.grid().display_offset() as i32;
 
@@ -1128,6 +1132,8 @@ impl<'a, N: Notify + 'a, T: EventListener> input::ActionContext<T> for ActionCon
     fn mouse_mode(&self) -> bool {
         self.terminal.mode().intersects(TermMode::MOUSE_MODE)
             && !self.terminal.mode().contains(TermMode::VI)
+            // With capture off, clicks and drags stay with jcode+ (native selection).
+            && !self.alt_scroll_locked
     }
 
     #[inline]
@@ -2091,6 +2097,8 @@ pub struct Mouse {
     pub last_click_button: MouseButton,
     pub click_state: ClickState,
     pub accumulated_scroll: AccumulatedScroll,
+    /// Signed wheel lines not yet sent as PageUp/PageDown (jcode alt-screen scrolling).
+    pub page_scroll_residual: f32,
     pub cell_side: Side,
     pub block_hint_launcher: bool,
     pub hint_highlight_dirty: bool,
@@ -2113,6 +2121,7 @@ impl Default for Mouse {
             block_hint_launcher: Default::default(),
             inside_text_area: Default::default(),
             accumulated_scroll: Default::default(),
+            page_scroll_residual: 0.,
             x: Default::default(),
             y: Default::default(),
         }
