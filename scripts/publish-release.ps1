@@ -1,0 +1,29 @@
+param([string]$Tag = 'v0.1.0', [string]$Repo = 'lukaisimcard/jcode-plus')
+$ErrorActionPreference = 'Stop'
+$env:GCM_INTERACTIVE = 'never'
+$c = "protocol=https`nhost=github.com`n`n" | git -c credential.interactive=false credential fill
+$tok = ($c | Where-Object { $_ -like 'password=*' }) -replace '^password=', ''
+$h = @{ Authorization = "token $tok"; 'User-Agent' = 'jcode-plus-release'; Accept = 'application/vnd.github+json' }
+$api = "https://api.github.com/repos/$Repo"
+
+# Public repository.
+$r = Invoke-RestMethod -Method Patch -Uri $api -Headers $h -ContentType 'application/json' -Body (@{ private = $false; homepage = "https://github.com/$Repo/releases/latest" } | ConvertTo-Json)
+"repo private=$($r.private)"
+
+$sha = (git rev-parse HEAD).Trim()
+$notes = Get-Content (Join-Path $PSScriptRoot '..\dist\release-notes.md') -Raw
+try { $rel = Invoke-RestMethod -Uri "$api/releases/tags/$Tag" -Headers $h } catch { $rel = $null }
+if (-not $rel) {
+    $body = @{ tag_name = $Tag; target_commitish = $sha; name = "jcode+ $($Tag.TrimStart('v'))"; body = $notes; draft = $false; prerelease = $false; make_latest = 'true' } | ConvertTo-Json
+    $rel = Invoke-RestMethod -Method Post -Uri "$api/releases" -Headers $h -ContentType 'application/json' -Body $body
+}
+"release $($rel.html_url)"
+$v = $Tag.TrimStart('v')
+foreach ($f in @("jcode-plus-$v-setup-x64.exe", "jcode-plus-$v-windows-x64-portable.zip")) {
+    $path = Join-Path $PSScriptRoot "..\dist\$f"
+    $existing = $rel.assets | Where-Object { $_.name -eq $f }
+    if ($existing) { Invoke-RestMethod -Method Delete -Uri "$api/releases/assets/$($existing.id)" -Headers $h | Out-Null }
+    $up = "https://uploads.github.com/repos/$Repo/releases/$($rel.id)/assets?name=$f"
+    $a = Invoke-RestMethod -Method Post -Uri $up -Headers $h -ContentType 'application/octet-stream' -InFile $path
+    "uploaded $($a.name) $([math]::Round($a.size / 1MB, 1)) MB"
+}
