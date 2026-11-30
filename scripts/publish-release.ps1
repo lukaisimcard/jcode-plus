@@ -11,11 +11,11 @@ $r = Invoke-RestMethod -Method Patch -Uri $api -Headers $h -ContentType 'applica
 "repo private=$($r.private)"
 
 $sha = (git rev-parse HEAD).Trim()
-$notes = Get-Content (Join-Path $PSScriptRoot '..\dist\release-notes.md') -Raw
+$notes = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\dist\release-notes.md'))
 try { $rel = Invoke-RestMethod -Uri "$api/releases/tags/$Tag" -Headers $h } catch { $rel = $null }
 if (-not $rel) {
     $body = @{ tag_name = $Tag; target_commitish = $sha; name = "jcode+ $($Tag.TrimStart('v'))"; body = $notes; draft = $false; prerelease = $false; make_latest = 'true' } | ConvertTo-Json
-    $rel = Invoke-RestMethod -Method Post -Uri "$api/releases" -Headers $h -ContentType 'application/json' -Body $body
+    $rel = Invoke-RestMethod -Method Post -Uri "$api/releases" -Headers $h -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($body))
 }
 "release $($rel.html_url)"
 $v = $Tag.TrimStart('v')
