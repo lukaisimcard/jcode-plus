@@ -258,14 +258,6 @@ fn pane_project_dir(pid: crate::workspace::layout::PaneId) -> Option<PathBuf> {
     })
 }
 
-/// Most recently updated jcode thread whose working dir is `path`.
-fn latest_thread_in(path: &Path) -> Option<String> {
-    latest_thread(&crate::workspace::threads::threads_for_project(path))
-}
-
-fn latest_thread(threads: &[crate::workspace::threads::ThreadInfo]) -> Option<String> {
-    threads.iter().filter(|t| !t.id.is_empty()).max_by_key(|t| t.updated).map(|t| t.id.clone())
-}
 
 pub fn folder_name(p: &Path) -> String {
     p.file_name()
@@ -1040,8 +1032,9 @@ impl Workspace {
         }
     }
 
-    /// Make `path` the active project and pick up where it was left off: focus a tab already
-    /// open in it, else resume its most recent jcode thread, else open a new jcode tab.
+    /// Make `path` the active project: focus a tab already open in it, else open a fresh jcode
+    /// tab there. Previous threads are never resumed automatically; resume one explicitly from
+    /// the sidebar's session list.
     pub fn open_project(
         &mut self,
         path: PathBuf,
@@ -1074,11 +1067,6 @@ impl Workspace {
             return;
         }
 
-        if let Some(last) = latest_thread_in(&path) {
-            if self.open_thread(&last, config, *window_size, window_id, proxy) {
-                return;
-            }
-        }
         match self.spawn_default_pane(config, *window_size, window_id, proxy) {
             Ok(pane) => self.add_tab(pane),
             Err(err) => self.projects.flash(format!("Spawn failed: {err}")),
@@ -1219,14 +1207,7 @@ impl Workspace {
 mod tests {
     use super::*;
 
-    #[test]
-    fn reopening_a_project_resumes_its_latest_thread() {
-        use crate::workspace::threads::ThreadInfo;
-        let t = |id: &str, updated| ThreadInfo { id: id.into(), updated, ..Default::default() };
-        assert_eq!(latest_thread(&[]), None);
-        assert_eq!(latest_thread(&[t("old", 10), t("new", 30), t("mid", 20)]).as_deref(), Some("new"));
-        assert_eq!(latest_thread(&[t("", 99), t("a", 1)]).as_deref(), Some("a"));
-    }
+
     #[test]
     fn extracts_json_strings_with_escapes() {
         let s = r#"{"id":"abc","title":"Repo F:\\jcode+ \"x\"","messages":[{"content":"{\"working_dir\":\"nope\"}"}],"working_dir":"F:\\jcode+","short_name":"fox"}"#;
