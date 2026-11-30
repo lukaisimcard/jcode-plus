@@ -21,6 +21,7 @@ pub enum StatusBarHit {
     ToggleAltWheel,
     SaveStudio,
     OpenSettings,
+    OpenTokens,
 }
 
 /// Per-frame inputs for [`StatusBarLayout::build`].
@@ -40,6 +41,9 @@ pub struct StatusBarParams<'a> {
     pub hover: Option<(f32, f32)>,
     /// Active theme name shown as a click-to-cycle theme control (None hides it).
     pub theme_name: Option<&'a str>,
+    /// Context meter of the focused jcode thread: label (`ctx 98.3k/400k 25%`) and fill
+    /// fraction when the budget is known. Click opens the Tokens view.
+    pub context: Option<(&'a str, Option<f64>)>,
 }
 
 #[derive(Clone, Debug)]
@@ -147,6 +151,43 @@ impl StatusBarLayout {
             right_x -= if st.glossy { 4.0 } else { 2.0 };
         }
 
+        // Context meter (click opens Tokens).
+        if let Some((label, frac)) = p.context.filter(|(l, _)| !l.is_empty()) {
+            let bar_w = if frac.is_some() { 40.0 } else { 0.0 };
+            let w = (text_px(label.chars().count(), cw) + 12.0 + bar_w).round();
+            if right_x - w >= win_w * 0.45 {
+                right_x -= w;
+                let r = PaneRect::new(right_x, btn_y, w, btn_h);
+                let hovered = is_hover(p.hover, r);
+                let fill = if hovered { hover_bg } else { bg };
+                if hovered {
+                    rounded_rect(rects, r, fill);
+                }
+                let fg = match frac {
+                    Some(f) if f >= 0.85 => pal.danger,
+                    Some(f) if f >= 0.6 => pal.warning,
+                    _ => pal.text_muted,
+                };
+                if let Some(f) = frac {
+                    let (tx, ty, tw) = (r.x + 6.0, (r.y + r.height * 0.5 - 2.0).round(), bar_w - 8.0);
+                    rects.push(OverlayRect { x: tx, y: ty, width: tw, height: 4.0, color: faint, alpha: 0.5 });
+                    let fw = (tw * f.clamp(0.0, 1.0) as f32).round();
+                    if fw >= 1.0 {
+                        rects.push(OverlayRect { x: tx, y: ty, width: fw, height: 4.0, color: fg, alpha: 1.0 });
+                    }
+                }
+                text.push(OverlayTextLine {
+                    x: (r.x + 6.0 + bar_w).round(),
+                    y: text_y,
+                    text: label.to_string(),
+                    fg: if hovered { pal.text_primary } else { fg },
+                    bg: fill,
+                });
+                self.zones.push(HitZone { rect: r, hit: StatusBarHit::OpenTokens });
+                right_x -= 2.0;
+            }
+        }
+
         // Passive info: model and counts.
         let mut info: Vec<(String, Rgb)> = Vec::new();
         if let Some(m) = p.model.filter(|m| !m.is_empty()) {
@@ -225,9 +266,12 @@ mod tests {
             pane_count: 3,
             hover: None,
             theme_name: Some("Aero Glass"),
+            context: Some(("ctx 98.3k/400k 25%", Some(0.25))),
         };
         bar.build(&params, &pal, &mut rects, &mut text);
         assert!(text.iter().any(|t| t.text == "F:\\jcode+"));
+        assert!(text.iter().any(|t| t.text == "ctx 98.3k/400k 25%"));
+        assert!(bar.zones.iter().any(|z| z.hit == StatusBarHit::OpenTokens));
         assert!(text.iter().any(|t| t.text.contains("main")));
         assert!(text.iter().any(|t| t.text.ends_with("claude-opus")));
         assert!(text.iter().any(|t| t.text == "\u{2442} main"));

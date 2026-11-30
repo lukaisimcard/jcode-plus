@@ -21,6 +21,12 @@ pub enum InfoKind {
     Diagnostics,
     /// Keyboard Shortcuts (drawn and driven by `shortcuts_ui`, no table rows).
     Shortcuts,
+    /// Token usage + optimizer (rows built by `ext_views`).
+    Tokens,
+    /// Skills manager (rows built by `ext_views`).
+    Skills,
+    /// MCP servers + plugin bundles (rows built by `ext_views`).
+    Plugins,
 }
 
 impl InfoKind {
@@ -32,6 +38,9 @@ impl InfoKind {
             Self::Customize => "Settings",
             Self::Diagnostics => "Diagnostics",
             Self::Shortcuts => "Keyboard Shortcuts",
+            Self::Tokens => "Tokens",
+            Self::Skills => "Skills",
+            Self::Plugins => "Plugins",
         }
     }
 
@@ -41,7 +50,10 @@ impl InfoKind {
             Self::Tasks => Self::Graphics,
             Self::Graphics => Self::Customize,
             Self::Customize => Self::Diagnostics,
-            Self::Diagnostics | Self::Shortcuts => Self::Sessions,
+            Self::Diagnostics => Self::Tokens,
+            Self::Tokens => Self::Skills,
+            Self::Skills => Self::Plugins,
+            Self::Plugins | Self::Shortcuts => Self::Sessions,
         }
     }
 }
@@ -121,6 +133,8 @@ pub struct InfoPane {
     pub scroll_offset: usize,
     pub last_refresh: Instant,
     pub status_hint: String,
+    /// `ExtRows::generation` last copied into `rows` (Tokens / Skills / Plugins).
+    pub ext_gen: u64,
 }
 
 impl InfoPane {
@@ -137,6 +151,7 @@ impl InfoPane {
             scroll_offset: 0,
             last_refresh: Instant::now() - Duration::from_secs(60),
             status_hint: String::new(),
+            ext_gen: 0,
         };
         pane.configure_columns();
         pane
@@ -148,6 +163,7 @@ impl InfoPane {
         self.sort_order = SortOrder::Desc;
         self.selected = 0;
         self.scroll_offset = 0;
+        self.ext_gen = 0;
         self.configure_columns();
         self.refresh(ctx);
     }
@@ -188,7 +204,23 @@ impl InfoPane {
                 self.columns = Vec::new();
                 self.col_widths = Vec::new();
             },
+            InfoKind::Tokens | InfoKind::Skills | InfoKind::Plugins => {
+                (self.columns, self.col_widths) = crate::workspace::ext_views::columns(self.kind);
+                self.sort_col = 0;
+                self.sort_order = SortOrder::Asc;
+            },
         }
+    }
+
+    /// Copy rows built by `ext_views` when they changed (cheap no-op otherwise).
+    pub fn sync_ext(&mut self, rows: &crate::workspace::ext_views::ExtRows) {
+        if self.ext_gen == rows.generation {
+            return;
+        }
+        self.ext_gen = rows.generation;
+        self.rows = rows.rows(self.kind).to_vec();
+        self.status_hint = rows.status.clone();
+        self.apply_sort();
     }
 
     pub fn sort_by(&mut self, col: usize) {
@@ -218,7 +250,7 @@ impl InfoPane {
     }
 
     pub fn apply_sort(&mut self) {
-        if self.kind == InfoKind::Customize {
+        if self.kind == InfoKind::Customize || crate::workspace::ext_views::is_ext(self.kind) {
             if self.selected >= self.rows.len() {
                 self.selected = self.rows.len().saturating_sub(1);
             }
@@ -279,6 +311,10 @@ impl InfoPane {
     }
 
     pub fn refresh(&mut self, ctx: &InfoContextSnapshot) {
+        if crate::workspace::ext_views::is_ext(self.kind) {
+            // Rows come from `sync_ext`.
+            return;
+        }
         self.last_refresh = Instant::now();
         self.rows.clear();
         match self.kind {
@@ -355,7 +391,7 @@ impl InfoPane {
                     });
                 }
             },
-            InfoKind::Shortcuts => {},
+            InfoKind::Shortcuts | InfoKind::Tokens | InfoKind::Skills | InfoKind::Plugins => {},
         }
         self.apply_sort();
     }
@@ -492,8 +528,11 @@ impl InfoPane {
 
         // Row 0: view title (primary) + faint key hints.
         let sort_name = self.columns.get(self.sort_col).copied().unwrap_or("-");
+        let ext = crate::workspace::ext_views::is_ext(self.kind);
         let title = if self.kind == InfoKind::Customize { "Settings" } else { self.kind.title() };
-        let hints = if self.kind == InfoKind::Customize {
+        let hints = if ext {
+            crate::workspace::ext_views::hints(self.kind).to_string()
+        } else if self.kind == InfoKind::Customize {
             "Click or Enter to apply  \u{00b7}  k switch view".to_string()
         } else {
             format!(
@@ -539,7 +578,7 @@ impl InfoPane {
         let mut header_str = String::from(" ");
         for (i, &col) in self.columns.iter().enumerate() {
             let w = self.col_widths.get(i).copied().unwrap_or(16);
-            let label = if self.kind != InfoKind::Customize && i == self.sort_col {
+            let label = if self.kind != InfoKind::Customize && !ext && i == self.sort_col {
                 format!("{col} {}", self.sort_order.arrow())
             } else {
                 col.to_string()
@@ -587,7 +626,16 @@ impl InfoPane {
                 });
             }
             let mut line = String::from("  ");
+            // Section header rows (ext views): first cell only, spanning the full width.
+            let spans = row.payload.is_none()
+                && row.cells.len() > 1
+                && row.cells[1..].iter().all(String::is_empty)
+                && crate::workspace::ext_views::is_ext(self.kind);
             for (i, cell) in row.cells.iter().enumerate() {
+                if spans {
+                    line.push_str(cell);
+                    break;
+                }
                 let w = self.col_widths.get(i).copied().unwrap_or(16);
                 match self.cell_icon(row, i) {
                     Some(icon) => line.push_str(&pad_clip(&icons::labeled(icon, cell, w), w)),

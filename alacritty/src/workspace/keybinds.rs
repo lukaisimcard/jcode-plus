@@ -339,6 +339,9 @@ pub enum Action {
     OpenSessions,
     OpenSettings,
     OpenShortcuts,
+    OpenTokens,
+    OpenSkills,
+    OpenPlugins,
     CheatSheet,
     ZoomIn,
     ZoomOut,
@@ -350,6 +353,7 @@ pub enum Action {
     EffortPicker,
     StopResponse,
     QueueMessage,
+    CompactThread,
 }
 
 pub struct ActionSpec {
@@ -400,6 +404,9 @@ pub static ACTIONS: &[ActionSpec] = &[
     spec(A::OpenSessions, "open_sessions", "Open Sessions view", C::View, &["Ctrl+Shift+I"]),
     spec(A::OpenSettings, "open_settings", "Open Settings", C::View, &["Ctrl+,"]),
     spec(A::OpenShortcuts, "open_shortcuts", "Open Keyboard Shortcuts", C::View, &["Ctrl+Shift+K"]),
+    spec(A::OpenTokens, "open_tokens", "Open Tokens view", C::View, &["Ctrl+Shift+O"]),
+    spec(A::OpenSkills, "open_skills", "Open Skills view", C::View, &[]),
+    spec(A::OpenPlugins, "open_plugins", "Open Plugins view", C::View, &[]),
     spec(A::CheatSheet, "cheat_sheet", "Shortcut cheat sheet", C::View, &["Ctrl+/"]),
     spec(A::ZoomIn, "zoom_in", "Terminal zoom in", C::View, &["Ctrl+=", "Ctrl++"]),
     spec(A::ZoomOut, "zoom_out", "Terminal zoom out", C::View, &["Ctrl+-"]),
@@ -411,6 +418,7 @@ pub static ACTIONS: &[ActionSpec] = &[
     spec(A::EffortPicker, "effort_picker", "Choose reasoning effort", C::Agent, &["Ctrl+Shift+E"]),
     spec(A::StopResponse, "stop_response", "Stop jcode response", C::Agent, &["Ctrl+Shift+X"]),
     spec(A::QueueMessage, "queue_message", "Queue or send message", C::Agent, &["Ctrl+Shift+Q"]),
+    spec(A::CompactThread, "compact_thread", "Compact jcode thread (/compact)", C::Agent, &[]),
 ];
 
 /// Built-in terminal bindings (Alacritty config, not rebindable here). Shown in the cheat

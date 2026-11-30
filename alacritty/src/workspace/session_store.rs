@@ -182,6 +182,9 @@ fn info_name(kind: InfoKind) -> &'static str {
         InfoKind::Customize => "settings",
         InfoKind::Diagnostics => "diagnostics",
         InfoKind::Shortcuts => "shortcuts",
+        InfoKind::Tokens => "tokens",
+        InfoKind::Skills => "skills",
+        InfoKind::Plugins => "plugins",
     }
 }
 
@@ -193,6 +196,9 @@ fn info_kind(name: &str) -> Option<InfoKind> {
         "settings" | "customize" => InfoKind::Customize,
         "diagnostics" => InfoKind::Diagnostics,
         "shortcuts" => InfoKind::Shortcuts,
+        "tokens" => InfoKind::Tokens,
+        "skills" => InfoKind::Skills,
+        "plugins" => InfoKind::Plugins,
         _ => return None,
     })
 }

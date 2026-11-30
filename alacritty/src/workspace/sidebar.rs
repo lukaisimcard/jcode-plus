@@ -476,6 +476,9 @@ impl SidebarLayout {
             if open {
                 let views = [
                     ("Sessions", InfoKind::Sessions, Icon::Sessions),
+                    ("Tokens", InfoKind::Tokens, Icon::Tokens),
+                    ("Skills", InfoKind::Skills, Icon::Skills),
+                    ("Plugins", InfoKind::Plugins, Icon::Plugins),
                     ("Tasks", InfoKind::Tasks, Icon::Tasks),
                     ("Images", InfoKind::Graphics, Icon::Images),
                     ("Settings", InfoKind::Customize, Icon::Settings),

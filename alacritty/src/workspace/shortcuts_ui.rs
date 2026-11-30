@@ -526,6 +526,12 @@ impl Workspace {
                 self.open_or_focus_info_tab(InfoKind::Customize, &snap);
             },
             Action::OpenShortcuts => self.open_shortcuts_view(),
+            Action::OpenTokens => self.open_ext_view(InfoKind::Tokens),
+            Action::OpenSkills => self.open_ext_view(InfoKind::Skills),
+            Action::OpenPlugins => self.open_ext_view(InfoKind::Plugins),
+            Action::CompactThread => {
+                self.ext_compact_focused();
+            },
             Action::CheatSheet => {
                 if self.is_stock_single_terminal() {
                     return None;

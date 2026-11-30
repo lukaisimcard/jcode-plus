@@ -36,23 +36,28 @@ use crate::workspace::theme::StudioProfile;
 pub mod chrome;
 pub mod dropdown;
 pub mod effort_picker;
+pub mod ext_views;
 pub mod icons;
 pub mod info_pane;
+pub mod jconfig;
 pub mod keybinds;
 pub mod layout;
 pub mod model_picker;
 pub mod models;
+pub mod plugins;
 pub mod projects;
 pub mod session_store;
 pub mod shortcuts_ui;
 pub mod sidebar;
 pub mod sidebar_geom;
+pub mod skills;
 pub mod status_bar;
 pub mod stop_queue;
 pub mod tab_bar;
 pub mod tab_drag;
 pub mod theme;
 pub mod threads;
+pub mod tokens;
 pub mod zoom;
 
 const DIVIDER_PX: f32 = 4.0;
@@ -110,6 +115,9 @@ impl Pane {
                 InfoKind::Customize => "[C] ",
                 InfoKind::Diagnostics => "[D] ",
                 InfoKind::Shortcuts => "[K] ",
+                InfoKind::Tokens => "[O] ",
+                InfoKind::Skills => "[L] ",
+                InfoKind::Plugins => "[P] ",
             },
         }
     }
@@ -366,6 +374,8 @@ pub struct Workspace {
     pub shortcuts: shortcuts_ui::ShortcutsUi,
     /// Workspace save / restore requests and toast.
     pub save_ui: session_store::SaveUi,
+    /// Tokens / Skills / Plugins views (background data, prompts, context meter).
+    pub ext: ext_views::ExtState,
 }
 
 impl Workspace {
@@ -430,6 +440,7 @@ impl Workspace {
             keymap: Default::default(),
             shortcuts: Default::default(),
             save_ui: Default::default(),
+            ext: Default::default(),
         }
     }
 
@@ -472,6 +483,7 @@ impl Workspace {
             keymap: Default::default(),
             shortcuts: Default::default(),
             save_ui: Default::default(),
+            ext: Default::default(),
         }
     }
 
@@ -1076,6 +1088,7 @@ impl Workspace {
     pub fn build_overlay(&mut self, window_size: &SizeInfo, _config: &UiConfig) -> WorkspaceRenderOverlay {
         self.sync_thread_titles();
         self.stopq_poll();
+        self.ext_poll();
         icons::set_style(self.profile.icons);
         if self.is_stock_single_terminal() {
             return WorkspaceRenderOverlay::default();
@@ -1185,6 +1198,7 @@ impl Workspace {
         let header_h = self.pane_header_height(ch);
         let rects_copy = self.last_pane_rects.clone();
         let mut shortcuts_view = None;
+        let mut ext_view = None;
 
         for (pane_id, outer) in rects_copy {
             let is_focused = pane_id == focused;
@@ -1324,7 +1338,12 @@ impl Workspace {
                         shortcuts_view = Some((inner, is_focused));
                         continue;
                     }
-                    if info.kind == InfoKind::Customize {
+                    if ext_views::is_ext(info.kind) {
+                        info.sync_ext(&self.ext.rows());
+                        if is_focused {
+                            ext_view = Some(inner);
+                        }
+                    } else if info.kind == InfoKind::Customize {
                         info.refresh(&snapshot);
                     } else {
                         info.refresh_if_stale(&snapshot);
@@ -1342,6 +1361,7 @@ impl Workspace {
             }
         }
         self.build_shortcuts_view(shortcuts_view, cw, ch, &pal, &mut overlay);
+        self.build_ext_overlay(ext_view, cw, ch, &pal, &mut overlay);
 
         // Top studio header & workspace tabs.
         if self.tab_bar_visible() {
@@ -1412,6 +1432,7 @@ impl Workspace {
                 .as_ref()
                 .and_then(|d| self.git_branch.branch_for(d).map(str::to_string));
             let path_s = project_dir.as_ref().map(|d| d.display().to_string());
+            let context = self.ext.meter().map(|m| (m.label(), m.frac()));
             let params = status_bar::StatusBarParams {
                 window_width: win_w,
                 window_height: win_h,
@@ -1425,6 +1446,7 @@ impl Workspace {
                 pane_count: self.panes.len(),
                 hover: self.hover_pos,
                 theme_name: Some(self.profile.theme.name()),
+                context: context.as_ref().map(|(l, f)| (l.as_str(), *f)),
             };
             self.status_bar.build(
                 &params,
@@ -1539,6 +1561,10 @@ impl Workspace {
         if self.model_picker_key(&key.logical_key, &mods) {
             return WorkspaceInputResult::Consumed;
         }
+        // Prompt typing in Tokens / Skills / Plugins goes before shortcuts.
+        if let Some(res) = self.ext_key(key, &mods) {
+            return res;
+        }
         // Rebindable jcode+ shortcuts (keybinds registry, user overrides from studio.toml).
         if let Some(action) = self.keybind_action(key, &mods) {
             if let Some(res) = self.run_keybind_action(action, window_size, config, window_id, proxy) {
@@ -1621,6 +1647,9 @@ impl Workspace {
         clipboard_copy: &mut dyn FnMut(&str),
     ) {
         if self.apply_studio_action(payload) {
+            return;
+        }
+        if self.ext_payload(payload, window_size, config, window_id, proxy) {
             return;
         }
         if let Some(sess_id) = payload.strip_prefix("resume:") {
@@ -1753,8 +1782,12 @@ impl Workspace {
                         self.open_thread(&id, config, *window_size, window_id, proxy);
                     },
                     SidebarHit::OpenView(kind) => {
-                        let snap = self.info_snapshot();
-                        self.open_or_focus_info_tab(kind, &snap);
+                        if ext_views::is_ext(kind) {
+                            self.open_ext_view(kind);
+                        } else {
+                            let snap = self.info_snapshot();
+                            self.open_or_focus_info_tab(kind, &snap);
+                        }
                     },
                     SidebarHit::SplitRight => {
                         if let Ok(pane) = self.spawn_default_pane(config, *window_size, window_id, proxy) {
@@ -1795,6 +1828,10 @@ impl Workspace {
                     StatusBarHit::OpenSettings => {
                         let snap = self.info_snapshot();
                         self.open_or_focus_info_tab(InfoKind::Customize, &snap);
+                        return WorkspaceInputResult::Consumed;
+                    },
+                    StatusBarHit::OpenTokens => {
+                        self.open_ext_view(InfoKind::Tokens);
                         return WorkspaceInputResult::Consumed;
                     },
                 };
