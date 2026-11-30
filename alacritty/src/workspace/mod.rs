@@ -65,6 +65,7 @@ pub mod theme_custom;
 pub mod theme_editor;
 pub mod threads;
 pub mod tokens;
+pub mod usage;
 pub mod zoom;
 
 const DIVIDER_PX: f32 = 4.0;
@@ -1467,6 +1468,7 @@ impl Workspace {
         // Collapsible left T3-inspired sidebar.
         if self.profile.show_sidebar && sidebar_rect.width >= 8.0 {
             self.sync_projects_view();
+            self.sidebar.usage = Some(usage::snapshot(self.sidebar.wake.as_ref()));
             let side_opts = self.sidebar_opts();
             let side_tabs: Vec<SidebarTabItem<'_>> = self
                 .tabs
@@ -1940,6 +1942,7 @@ impl Workspace {
                     SidebarHit::Project(hit) => {
                         self.handle_project_hit(hit, config, window_size, window_id, proxy);
                     },
+                    SidebarHit::RefreshUsage => usage::refresh_now(),
                     SidebarHit::ToggleSection(_)
                     | SidebarHit::ToggleCollapse
                     | SidebarHit::ExpandTo(_) => {},

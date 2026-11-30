@@ -13,6 +13,7 @@ use crate::workspace::projects::{self, ProjectHit, ProjectsView, SectionMetrics}
 use crate::workspace::sidebar_geom::{self, SidebarSection};
 use crate::workspace::theme::StudioPalette;
 use crate::workspace::threads;
+use crate::workspace::usage;
 
 /// Max RECENT thread rows.
 const RECENT_ROWS: usize = 6;
@@ -44,13 +45,15 @@ pub enum SidebarHit {
     ToggleCollapse,
     /// Rail icon: expand the sidebar with this section unfolded.
     ExpandTo(SidebarSection),
+    /// USAGE status line: refetch account usage now.
+    RefreshUsage,
 }
 
 /// Per-frame sidebar presentation options (cheap `Copy`, no allocation).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SidebarOpts {
     /// Folded flags indexed like `SidebarSection::ALL`.
-    pub folded: [bool; 4],
+    pub folded: [bool; 5],
     /// Highlight the right-edge resize hairline.
     pub edge_active: bool,
     pub hover: Option<(f32, f32)>,
@@ -93,6 +96,11 @@ pub struct SidebarLayout {
     pub projects: Option<ProjectsView>,
     /// Active project: RECENT only lists sessions that ran in this folder.
     project_filter: Option<PathBuf>,
+    /// USAGE snapshot, set by the workspace each frame (None hides the section).
+    pub usage: Option<usage::Snapshot>,
+    /// Rows derived from `usage`, rebuilt when its generation changes.
+    usage_rows: Vec<usage::Row>,
+    usage_gen: u64,
 }
 
 impl Default for SidebarLayout {
@@ -106,6 +114,9 @@ impl Default for SidebarLayout {
             recent_gen: 0,
             projects: None,
             project_filter: None,
+            usage: None,
+            usage_rows: Vec::new(),
+            usage_gen: u64::MAX,
         }
     }
 }
@@ -116,6 +127,7 @@ fn section_icon(s: SidebarSection) -> Icon {
         SidebarSection::Projects => Icon::Project,
         SidebarSection::Threads => Icon::Thread,
         SidebarSection::Recent => Icon::Recent,
+        SidebarSection::Usage => Icon::Tokens,
         SidebarSection::Views => Icon::Views,
     }
 }
@@ -467,7 +479,21 @@ impl SidebarLayout {
             }
         }
 
-        // Section 3: VIEWS (compact flat list).
+        // Section 3: USAGE (subscription limits per account, with reset countdowns).
+        if self.usage.is_some() && cur_y + cell_h + 4.0 < limit_y {
+            let open = self.header(
+                SidebarSection::Usage, opts, pad_x, inner_w, &mut cur_y, cell_w, cell_h, pal,
+                rects, text,
+            );
+            if open {
+                cur_y = self.build_usage(pad_x, inner_w, cur_y, limit_y, row_h, cell_w, cell_h, max_chars, opts, pal, rects, text);
+                cur_y += 10.0;
+            } else {
+                cur_y += 4.0;
+            }
+        }
+
+        // Section 4: VIEWS (compact flat list).
         if cur_y + cell_h + 4.0 < limit_y {
             let open = self.header(
                 SidebarSection::Views, opts, pad_x, inner_w, &mut cur_y, cell_w, cell_h, pal,
@@ -532,6 +558,163 @@ impl SidebarLayout {
             bg: pal.sidebar_bg,
         });
         self.zones.push(HitZone { rect: footer_r, hit: SidebarHit::CycleTheme });
+    }
+
+    /// USAGE body: account headers, limit rows with a fill bar and reset countdown, and a
+    /// clickable "updated ... ago" status line. Returns the new `cur_y`.
+    #[allow(clippy::too_many_arguments)]
+    fn build_usage(
+        &mut self,
+        pad_x: f32,
+        inner_w: f32,
+        mut cur_y: f32,
+        limit_y: f32,
+        row_h: f32,
+        cell_w: f32,
+        cell_h: f32,
+        max_chars: usize,
+        opts: &SidebarOpts,
+        pal: &StudioPalette,
+        rects: &mut Vec<OverlayRect>,
+        text: &mut Vec<OverlayTextLine>,
+    ) -> f32 {
+        let Some(snap) = self.usage.clone() else { return cur_y };
+        if snap.generation != self.usage_gen {
+            self.usage_gen = snap.generation;
+            self.usage_rows = snap.report.as_deref().map(usage::rows).unwrap_or_default();
+        }
+        let now = opts.now_secs as i64;
+        let x = (pad_x + 8.0).round();
+        let text_y = |y: f32, h: f32| (y + (h - cell_h) * 0.5).round().max(y + 1.0);
+        let bar_h = 3.0;
+        let limit_h = (row_h + bar_h + 1.0).round();
+        for row in &self.usage_rows {
+            match row {
+                usage::Row::Provider { name, right } => {
+                    if cur_y + row_h >= limit_y {
+                        break;
+                    }
+                    cur_y += 2.0;
+                    let right = right.clone().unwrap_or_default();
+                    let rlen = icons::cells(&right);
+                    let room = if rlen > 0 { max_chars.saturating_sub(rlen + 1) } else { max_chars };
+                    let ty = text_y(cur_y, row_h);
+                    text.push(OverlayTextLine {
+                        x,
+                        y: ty,
+                        text: icons::clip_cells(name, room.max(4)),
+                        fg: pal.text_primary,
+                        bg: pal.sidebar_bg,
+                    });
+                    if rlen > 0 && room >= 6 {
+                        text.push(OverlayTextLine {
+                            x: (x + text_px(max_chars - rlen, cell_w)).round(),
+                            y: ty,
+                            text: right,
+                            fg: pal.text_faint(),
+                            bg: pal.sidebar_bg,
+                        });
+                    }
+                    cur_y += row_h;
+                },
+                usage::Row::Note(note) => {
+                    if cur_y + row_h >= limit_y {
+                        break;
+                    }
+                    text.push(OverlayTextLine {
+                        x: (x + text_px(1, cell_w)).round(),
+                        y: text_y(cur_y, row_h),
+                        text: icons::clip_cells(note, max_chars.saturating_sub(1)),
+                        fg: pal.warning,
+                        bg: pal.sidebar_bg,
+                    });
+                    cur_y += row_h;
+                },
+                usage::Row::Limit { label, pct, resets_unix, reset_in } => {
+                    if cur_y + limit_h >= limit_y {
+                        break;
+                    }
+                    let reset = match resets_unix {
+                        Some(at) => Some(usage::fmt_countdown(at - now)),
+                        None => reset_in.clone(),
+                    };
+                    let pct_s = format!("{:.0}%", pct.clamp(0.0, 999.0));
+                    // Right column: "84% · 5d 3h", dropping the reset first when narrow.
+                    let full = match &reset {
+                        Some(r) => format!("{pct_s} \u{00b7} {r}"),
+                        None => pct_s.clone(),
+                    };
+                    let indent = 1;
+                    let avail = max_chars.saturating_sub(indent);
+                    let right = if icons::cells(&full) + 5 <= avail { full } else { pct_s };
+                    let rlen = icons::cells(&right);
+                    let left = icons::clip_cells(label, avail.saturating_sub(rlen + 1).max(1));
+                    let ty = (cur_y + 1.0).round();
+                    let lx = (x + text_px(indent, cell_w)).round();
+                    let fg = pal.text_muted;
+                    text.push(OverlayTextLine { x: lx, y: ty, text: left, fg, bg: pal.sidebar_bg });
+                    let col = match usage::level(*pct) {
+                        usage::Level::Ok => pal.accent,
+                        usage::Level::High => pal.warning,
+                        usage::Level::Critical => pal.danger,
+                    };
+                    let rfg = if usage::level(*pct) == usage::Level::Ok { pal.text_faint() } else { col };
+                    text.push(OverlayTextLine {
+                        x: (lx + text_px(avail - rlen, cell_w)).round(),
+                        y: ty,
+                        text: right,
+                        fg: rfg,
+                        bg: pal.sidebar_bg,
+                    });
+                    // Fill bar under the text.
+                    let bw = (text_px(avail, cell_w)).max(10.0);
+                    let by = (cur_y + cell_h + 3.0).round();
+                    rects.push(OverlayRect { x: lx, y: by, width: bw, height: bar_h, color: pal.border, alpha: 1.0 });
+                    let fill = (bw * (pct / 100.0).clamp(0.0, 1.0)).round();
+                    if fill >= 1.0 {
+                        rects.push(OverlayRect { x: lx, y: by, width: fill, height: bar_h, color: col, alpha: 1.0 });
+                    }
+                    cur_y += limit_h + 2.0;
+                },
+            }
+        }
+
+        // Status / refresh line.
+        if cur_y + row_h < limit_y {
+            let status = if snap.loading {
+                "Loading usage\u{2026}".to_string()
+            } else if snap.report.is_none() {
+                match &snap.error {
+                    Some(e) => format!("Usage unavailable: {e}"),
+                    None => "No usage yet".to_string(),
+                }
+            } else if self.usage_rows.is_empty() {
+                "No accounts with limits \u{00b7} jcode login".to_string()
+            } else {
+                let age = sidebar_geom::short_age(opts.now_secs.saturating_sub(snap.fetched_unix));
+                let age = if age == "now" { "just now".to_string() } else { format!("{age} ago") };
+                match &snap.error {
+                    Some(_) => format!("Updated {age} \u{00b7} refresh failed"),
+                    None => format!("Updated {age} \u{00b7} refresh"),
+                }
+            };
+            let r = PaneRect::new(pad_x, cur_y, inner_w, row_h);
+            let hovered = is_hover(opts.hover, r);
+            let bg = if hovered { pal.hover_on(pal.sidebar_bg) } else { pal.sidebar_bg };
+            if hovered {
+                chrome::rounded_rect(rects, r, bg);
+            }
+            text.push(OverlayTextLine {
+                x,
+                y: text_y(cur_y, row_h),
+                text: icons::clip_cells(&status, max_chars),
+                fg: if hovered { pal.text_primary } else { pal.text_faint() },
+                bg,
+            });
+            self.zones.push(HitZone { rect: r, hit: SidebarHit::RefreshUsage });
+            cur_y += row_h;
+        }
+        cur_y
     }
 
     /// Slim icon rail: expand chevron, new thread, section icons, settings at the bottom.
@@ -691,6 +874,53 @@ mod tests {
             assert!(text.iter().any(|l| l.text.ends_with("New Thread")));
         }
         icons::set_style(IconStyle::Symbols);
+    }
+
+    #[test]
+    fn usage_section_shows_limits_bars_and_countdowns() {
+        let pal = StudioProfile::default().palette();
+        let mut sb = SidebarLayout { recent_dirty: false, ..Default::default() };
+        sb.recent_gen = threads::generation();
+        let report = usage::UsageReport {
+            providers: vec![usage::ProviderUsage {
+                provider_name: "OpenAI - fox".into(),
+                limits: vec![
+                    usage::Limit {
+                        name: "5-hour window".into(),
+                        usage_percent: 20.0,
+                        resets_at: Some("1970-01-01T02:00:00Z".into()),
+                        reset_in: None,
+                    },
+                    usage::Limit {
+                        name: "7-day window".into(),
+                        usage_percent: 95.0,
+                        resets_at: Some("1970-01-03T00:00:00Z".into()),
+                        reset_in: None,
+                    },
+                ],
+                extra_info: vec![("Plan".into(), "plus".into())],
+                error: None,
+            }],
+        };
+        sb.usage = Some(usage::Snapshot {
+            report: Some(std::sync::Arc::new(report)),
+            fetched_unix: 3600 - 120,
+            error: None,
+            loading: false,
+            generation: 7,
+        });
+        let opts = SidebarOpts { now_secs: 3600, ..Default::default() };
+        let (mut rects, mut text) = (Vec::new(), Vec::new());
+        sb.build(PaneRect::new(0.0, 0.0, 320.0, 1200.0), 8.0, 16.0, &[], "T3", &opts, &pal, &mut rects, &mut text);
+        let has = |s: &str| text.iter().any(|l| l.text.contains(s));
+        assert!(has("USAGE"));
+        assert!(has("OpenAI - fox") && has("plus"));
+        assert!(has("20% \u{00b7} 1h 00m"), "{:?}", text.iter().map(|l| &l.text).collect::<Vec<_>>());
+        assert!(has("95% \u{00b7} 1d 23h"));
+        assert!(has("Updated 2m ago"));
+        // Critical limit draws a danger-colored fill bar.
+        assert!(rects.iter().any(|r| r.color == pal.danger && r.height == 3.0));
+        assert!(sb.zones.iter().any(|z| z.hit == SidebarHit::RefreshUsage));
     }
 
     #[test]
