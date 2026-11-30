@@ -839,6 +839,12 @@ impl<T> Term<T> {
         &self.mode
     }
 
+    /// Current window title set by the application (OSC 0/2), if any.
+    #[inline]
+    pub fn title(&self) -> Option<&str> {
+        self.title.as_deref()
+    }
+
     /// Swap primary and alternate screen buffer.
     pub fn swap_alt(&mut self) {
         if !self.mode.contains(TermMode::ALT_SCREEN) {

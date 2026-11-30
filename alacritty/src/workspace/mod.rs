@@ -45,6 +45,7 @@ pub mod projects;
 pub mod sidebar;
 pub mod sidebar_geom;
 pub mod status_bar;
+pub mod stop_queue;
 pub mod tab_bar;
 pub mod tab_drag;
 pub mod theme;
@@ -63,6 +64,8 @@ pub struct TerminalPaneData {
     pub inline_search_state: InlineSearchState,
     pub cursor_blink_timed_out: bool,
     pub last_size_info: Option<SizeInfo>,
+    /// jcode busy / queued state for the Stop + Queue composer.
+    pub stopq: stop_queue::PaneStopq,
     #[cfg(not(windows))]
     pub master_fd: std::os::unix::io::RawFd,
     #[cfg(not(windows))]
@@ -196,6 +199,7 @@ impl Pane {
                 inline_search_state: InlineSearchState::default(),
                 cursor_blink_timed_out: false,
                 last_size_info: Some(size_info),
+                stopq: Default::default(),
                 #[cfg(not(windows))]
                 master_fd,
                 #[cfg(not(windows))]
@@ -347,6 +351,8 @@ pub struct Workspace {
     pub sidebar_ui: sidebar_geom::SidebarUi,
     /// Tab strip drag (reorder / tear-off / merge) and right-click tab menu.
     pub tab_drag: tab_drag::TabDragState,
+    /// Stop / Queue composer popover and hit zones.
+    pub stopq: stop_queue::StopqUi,
 }
 
 impl Workspace {
@@ -407,6 +413,7 @@ impl Workspace {
             projects: Default::default(),
             sidebar_ui: Default::default(),
             tab_drag: Default::default(),
+            stopq: Default::default(),
         }
     }
 
@@ -445,6 +452,7 @@ impl Workspace {
             projects: Default::default(),
             sidebar_ui: Default::default(),
             tab_drag: Default::default(),
+            stopq: Default::default(),
         }
     }
 
@@ -606,6 +614,7 @@ impl Workspace {
         let outer_h = (window_size.height() - top - bottom - 2.0 * margin).round().max(ch * 2.0);
         let header_h =
             if profile.show_pane_headers { (ui_ch + 6.0).round().max(20.0) } else { 0.0 };
+        let header_h = header_h + stop_queue::footer_height(ui_ch);
         let border = 1.0;
         let pad_x = 6.0;
         let pad_y = 4.0;
@@ -625,13 +634,14 @@ impl Workspace {
         // Pane headers are chrome (UI scale); `cell_h` (terminal) bounds the content height.
         let ui_ch = if self.ui_cell.1 > 0.0 { self.ui_cell.1 } else { cell_h };
         let header_h = self.pane_header_height(ui_ch);
+        let footer_h = stop_queue::footer_height(ui_ch);
         let border = 1.0;
         let pad_x = 6.0;
         let pad_y = 4.0;
         let x = (outer.x + border + pad_x).round();
         let y = (outer.y + border + header_h + pad_y).round();
         let w = (outer.width - 2.0 * (border + pad_x)).round().max(16.0);
-        let h = (outer.height - (2.0 * border + header_h + 2.0 * pad_y)).round().max(cell_h);
+        let h = (outer.height - (2.0 * border + header_h + footer_h + 2.0 * pad_y)).round().max(cell_h);
         PaneRect::new(x, y, w, h)
     }
 
@@ -1041,6 +1051,7 @@ impl Workspace {
     /// split dividers, bottom customizer bar, and Info/Customize views).
     pub fn build_overlay(&mut self, window_size: &SizeInfo, _config: &UiConfig) -> WorkspaceRenderOverlay {
         self.sync_thread_titles();
+        self.stopq_poll();
         icons::set_style(self.profile.icons);
         if self.is_stock_single_terminal() {
             return WorkspaceRenderOverlay::default();
@@ -1394,6 +1405,7 @@ impl Workspace {
         }
 
         self.build_model_popup(window_size, &pal, &mut overlay);
+        self.build_stopq_overlay(window_size, &pal, &mut overlay);
         self.build_tab_drag_overlay(win_w, win_h, cw, ch, &pal, &mut overlay);
         overlay
     }
@@ -1474,12 +1486,15 @@ impl Workspace {
     ) -> WorkspaceInputResult {
         if key.state != ElementState::Pressed {
             // Swallow releases of picker shortcuts so kitty release sequences do not reach jcode.
-            if self.picker_key_release(&key.logical_key) {
+            if self.picker_key_release(&key.logical_key) || self.stopq_key_release(&key.logical_key) {
                 return WorkspaceInputResult::Consumed;
             }
             return WorkspaceInputResult::Ignored;
         }
         let mods = modifiers.state();
+        if self.stopq_key(key, mods) {
+            return WorkspaceInputResult::Consumed;
+        }
         if self.zoom_key(&key.logical_key, &mods).is_some() {
             return WorkspaceInputResult::Consumed;
         }
@@ -1743,6 +1758,9 @@ impl Workspace {
         if self.model_picker_click(px, py) {
             return WorkspaceInputResult::Consumed;
         }
+        if self.stopq_click(px, py) {
+            return WorkspaceInputResult::Consumed;
+        }
         if self.sidebar_press(px, py, window_size) {
             return WorkspaceInputResult::Consumed;
         }
@@ -1969,6 +1987,9 @@ impl Workspace {
                 })
             };
             if hdr_hit(prev_hover) != hdr_hit(Some((px, py))) {
+                self.hover_dirty = true;
+            }
+            if self.stopq_hover_changed(prev_hover, (px, py)) {
                 self.hover_dirty = true;
             }
             let in_chrome = |p: Option<(f32, f32)>, ws: &Self| {
