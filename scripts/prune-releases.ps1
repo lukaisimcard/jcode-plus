@@ -1,4 +1,4 @@
-param([string]$Keep = 'v1.0.0', [string]$Repo = 'lukaisimcard/jcode-plus', [switch]$Delete)
+param([string]$Keep = 'v1.0.1', [string]$Repo = 'lukaisimcard/jcode-plus', [switch]$Delete)
 $ErrorActionPreference = 'Stop'
 $env:GCM_INTERACTIVE = 'never'
 $c = "protocol=https`nhost=github.com`n`n" | git -c credential.interactive=false credential fill
