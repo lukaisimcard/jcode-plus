@@ -1054,6 +1054,8 @@ pub struct ActionContext<'a, N, T> {
     pub pane_size_info: SizeInfo,
     pub pane_origin: (f64, f64),
     pub alt_scroll_locked: bool,
+    /// The pane has reported jcode turn states before (its title alone may not say `jcode`).
+    pub seen_jcode: bool,
     pub message_buffer: &'a mut MessageBuffer,
     pub config: &'a UiConfig,
     pub cursor_blink_timed_out: &'a mut bool,
@@ -1101,7 +1103,7 @@ impl<'a, N: Notify + 'a, T: EventListener> input::ActionContext<T> for ActionCon
     }
 
     fn pane_is_jcode(&self) -> bool {
-        self.terminal.title().is_some_and(crate::input::wheel::title_is_jcode)
+        self.seen_jcode || self.terminal.title().is_some_and(crate::input::wheel::title_is_jcode)
     }
 
     fn scroll(&mut self, scroll: Scroll) {

@@ -76,6 +76,9 @@ pub struct PaneStopq {
     pub stopping: bool,
     /// The user stopped this turn and has not resumed it (offers Resume while idle).
     pub paused: bool,
+    /// The title has reported a jcode turn state at least once (sticky: jcode stays the app
+    /// even while its title shows only a thread name).
+    pub seen_jcode: bool,
 }
 
 impl PaneStopq {
@@ -93,6 +96,7 @@ impl PaneStopq {
         self.title.push_str(title);
         match parse_title(title) {
             TitleState::Busy(elapsed) => {
+                self.seen_jcode = true;
                 self.busy = true;
                 // Busy titles keep ticking (`~9s`, `~10s`) until the interrupt lands.
                 if !self.stopping {
@@ -102,6 +106,7 @@ impl PaneStopq {
                 self.elapsed.push_str(elapsed.unwrap_or(""));
             },
             TitleState::Idle => {
+                self.seen_jcode = true;
                 self.busy = false;
                 self.stopping = false;
                 self.queued = 0;

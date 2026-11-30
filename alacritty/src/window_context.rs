@@ -932,6 +932,7 @@ impl WindowContext {
             });
         }
         let alt_scroll_locked = self.workspace.alt_scroll_locked;
+        let seen_jcode = self.workspace.focused_or_any_terminal_pane_mut().is_some_and(|tp| tp.stopq.seen_jcode);
 
         let tp = self.workspace.focused_or_any_terminal_pane_mut();
         let (term_arc, notifier, search_state, inline_search_state, cursor_blink_timed_out, master_fd, shell_pid) =
@@ -988,6 +989,7 @@ impl WindowContext {
             pane_size_info,
             pane_origin,
             alt_scroll_locked,
+            seen_jcode,
             mouse: &mut self.mouse,
             touch: &mut self.touch,
             dirty: &mut self.dirty,

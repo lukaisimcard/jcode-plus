@@ -54,7 +54,7 @@ pub mod keyboard;
 pub mod wheel;
 pub mod win32_keys;
 
-use wheel::{WheelRoute, page_keys_for, wheel_route};
+use wheel::{WheelRoute, page_keys_for, wheel_route, win32_nav_keys};
 
 /// Font size change interval in px.
 pub const FONT_SIZE_STEP: f32 = 1.;
@@ -817,6 +817,11 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
             let residual = &mut self.ctx.mouse_mut().page_scroll_residual;
             let content = page_keys_for(residual, signed, notch_lines);
             if !content.is_empty() {
+                let content = if self.ctx.terminal().mode().contains(TermMode::WIN32_INPUT) {
+                    win32_nav_keys(&content)
+                } else {
+                    content
+                };
                 self.ctx.write_to_pty(content);
             }
         } else if route == WheelRoute::Report {
@@ -851,6 +856,10 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
                 content.push(0x1b);
                 content.push(prefix);
                 content.push(column_cmd);
+            }
+
+            if self.ctx.terminal().mode().contains(TermMode::WIN32_INPUT) {
+                content = win32_nav_keys(&content);
             }
 
             self.ctx.write_to_pty(content);

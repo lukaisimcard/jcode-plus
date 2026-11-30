@@ -62,6 +62,44 @@ pub fn page_keys_for(residual: &mut f32, lines: f32, notch_lines: f32) -> Vec<u8
     out
 }
 
+/// Re-encode the wheel's VT navigation keys (`ESC [ 5~`, `ESC [ 6~`, `ESC [/O A..D`) as
+/// win32-input-mode key records when ConPTY asked for them (`CSI ? 9001 h`).
+///
+/// In that mode ConPTY expects every key as a serialized `KEY_EVENT_RECORD`. Raw VT bytes,
+/// especially many of them in one burst, are not reliably reassembled: the ESC turns into an
+/// Esc key press and the rest (`[B[B[B...`, `6~`) is typed into jcode's prompt as text.
+pub fn win32_nav_keys(vt: &[u8]) -> Vec<u8> {
+    use crate::input::win32_keys::{ENHANCED_KEY, Win32Key};
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < vt.len() {
+        let rest = &vt[i..];
+        // (vk, scan, length of the VT sequence)
+        let key = match rest {
+            [0x1b, b'[', b'5', b'~', ..] => Some((0x21, 0x49, 4)),
+            [0x1b, b'[', b'6', b'~', ..] => Some((0x22, 0x51, 4)),
+            [0x1b, b'[' | b'O', b'A', ..] => Some((0x26, 0x48, 3)),
+            [0x1b, b'[' | b'O', b'B', ..] => Some((0x28, 0x50, 3)),
+            [0x1b, b'[' | b'O', b'C', ..] => Some((0x27, 0x4D, 3)),
+            [0x1b, b'[' | b'O', b'D', ..] => Some((0x25, 0x4B, 3)),
+            _ => None,
+        };
+        match key {
+            Some((vk, scan, len)) => {
+                let down = Win32Key { vk, scan, unicode: 0, down: true, control: ENHANCED_KEY, repeat: 1 };
+                out.extend(down.encode());
+                out.extend(Win32Key { down: false, ..down }.encode());
+                i += len;
+            },
+            None => {
+                out.push(vt[i]);
+                i += 1;
+            },
+        }
+    }
+    out
+}
+
 /// Whether a terminal title belongs to jcode (`jcode`, `jcode:client`, `🐸 jcode/river Frog`,
 /// `jcode/citadel Rat · work ~9s`, ...).
 pub fn title_is_jcode(title: &str) -> bool {
@@ -134,6 +172,16 @@ mod tests {
         assert!(page_keys_for(&mut r, -2., 3.).is_empty());
         assert_eq!(r, -2.);
         assert!(page_keys_for(&mut r, 0., 3.).is_empty());
+    }
+
+    #[test]
+    fn wheel_keys_become_win32_records() {
+        let pd = win32_nav_keys(b"\x1b[6~\x1b[6~");
+        assert_eq!(pd, b"\x1b[34;81;0;1;256;1_\x1b[34;81;0;0;256;1_\x1b[34;81;0;1;256;1_\x1b[34;81;0;0;256;1_");
+        assert_eq!(win32_nav_keys(b"\x1bOA"), b"\x1b[38;72;0;1;256;1_\x1b[38;72;0;0;256;1_");
+        assert_eq!(win32_nav_keys(b"\x1b[B"), b"\x1b[40;80;0;1;256;1_\x1b[40;80;0;0;256;1_");
+        // No raw ESC [ B survives.
+        assert!(!win32_nav_keys(b"\x1b[B\x1b[C\x1b[5~").windows(3).any(|w| w == b"\x1b[B"));
     }
 
     #[test]
