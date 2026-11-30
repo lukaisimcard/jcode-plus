@@ -180,6 +180,8 @@ impl Processor {
         let mut config = self.config.clone();
         config = config_overrides.override_config_rc(config);
 
+        // New windows share the running windows' live studio profile (unsaved tweaks too).
+        let live_profile = self.windows.values().next().map(|w| w.workspace.profile.clone());
         let window_context = WindowContext::additional(
             gl_config,
             event_loop,
@@ -187,6 +189,7 @@ impl Processor {
             config,
             options,
             config_overrides,
+            live_profile,
         )?;
 
         self.windows.insert(window_context.id(), window_context);
@@ -575,6 +578,13 @@ impl ApplicationHandler<Event> for Processor {
                 self.move_tab(event_loop, from, tab_id, target, grab);
             },
             (EventType::MergeAllWindows { into }, _) => self.merge_all_windows(into),
+            (EventType::ProfileChanged { from, profile }, _) => {
+                for (id, win) in self.windows.iter_mut() {
+                    if *id != from {
+                        win.apply_shared_profile(&profile);
+                    }
+                }
+            },
             // Shutdown all windows.
             #[cfg(unix)]
             (EventType::Shutdown, _) => event_loop.exit(),
@@ -761,6 +771,11 @@ pub enum EventType {
     /// Merge every other window's tabs into `into`.
     MergeAllWindows {
         into: WindowId,
+    },
+    /// Window `from` changed the live studio profile; every other window adopts it.
+    ProfileChanged {
+        from: WindowId,
+        profile: Box<crate::workspace::theme::StudioProfile>,
     },
     #[cfg(unix)]
     IpcConfig(IpcConfig),
@@ -2176,6 +2191,7 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
                 | EventType::AttachToOtherWindow { .. }
                 | EventType::MoveTab { .. }
                 | EventType::MergeAllWindows { .. }
+                | EventType::ProfileChanged { .. }
                 | EventType::Frame => (),
             },
             WinitEvent::WindowEvent { event, .. } => {

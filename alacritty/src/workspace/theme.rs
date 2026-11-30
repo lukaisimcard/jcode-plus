@@ -584,7 +584,7 @@ impl AccentOverride {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StudioProfile {
     pub theme: StudioThemeId,

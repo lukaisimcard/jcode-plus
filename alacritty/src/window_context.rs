@@ -60,6 +60,11 @@ pub struct WindowContext {
     occluded: bool,
     preserve_title: bool,
     last_cursor_pos: (f32, f32),
+    /// Studio profile last shared with the other windows; a difference after input handling
+    /// is broadcast as `EventType::ProfileChanged` so every window stays on one live profile.
+    shared_profile: crate::workspace::theme::StudioProfile,
+    /// Last window position applied by a single-tab window drag (skip no-op moves).
+    last_drag_pos: Option<(i32, i32)>,
     fallback_terminal: Arc<FairMutex<Term<EventProxy>>>,
     fallback_notifier: Notifier,
     fallback_search_state: SearchState,
@@ -131,8 +136,11 @@ impl WindowContext {
         config: Rc<UiConfig>,
         mut options: WindowOptions,
         config_overrides: ParsedOptions,
+        live_profile: Option<crate::workspace::theme::StudioProfile>,
     ) -> Result<Self, Box<dyn Error>> {
-        let profile = crate::workspace::theme::StudioProfile::load_or_default();
+        // Share the running windows' live (possibly unsaved) profile; disk only for the first.
+        let profile =
+            live_profile.unwrap_or_else(crate::workspace::theme::StudioProfile::load_or_default);
         let mut profiled_cfg = (*config).clone();
         profile.apply_to_ui_config(&mut profiled_cfg);
         let config = Rc::new(profiled_cfg);
@@ -164,6 +172,12 @@ impl WindowContext {
 
         let mut window_context = Self::new(display, config, options, proxy)?;
         window_context.window_config = config_overrides;
+        if window_context.workspace.profile != profile {
+            window_context.workspace.profile = profile;
+            window_context.workspace.profile_dirty = true;
+            window_context.sync_studio_profile();
+        }
+        window_context.shared_profile = window_context.workspace.profile.clone();
 
         Ok(window_context)
     }
@@ -180,6 +194,10 @@ impl WindowContext {
         payload: DetachPayload,
         client_origin: Option<(i32, i32)>,
     ) -> Result<Self, Box<dyn Error>> {
+        // Build the window with the source window's live theme/font/opacity, not the disk copy.
+        let mut profiled_cfg = (*config).clone();
+        payload.profile.apply_to_ui_config(&mut profiled_cfg);
+        let config = Rc::new(profiled_cfg);
         let gl_display = gl_config.display();
         let mut identity = config.window.identity.clone();
         identity.title = payload.title.clone();
@@ -212,6 +230,7 @@ impl WindowContext {
 
         let workspace = Workspace::from_detached(payload);
         workspace.retarget_window(win_id);
+        let shared_profile = workspace.profile.clone();
 
         let fallback_proxy = EventProxy::new(proxy, win_id);
         let fallback_term =
@@ -232,6 +251,8 @@ impl WindowContext {
             occluded: Default::default(),
             preserve_title: false,
             last_cursor_pos: (0.0, 0.0),
+            shared_profile,
+            last_drag_pos: None,
             fallback_terminal: fallback_term,
             fallback_notifier,
             fallback_search_state: Default::default(),
@@ -279,6 +300,7 @@ impl WindowContext {
             None,
         )?;
         let workspace = Workspace::from_initial_pane(initial_pane);
+        let shared_profile = workspace.profile.clone();
 
         let fallback_proxy = EventProxy::new(proxy, win_id);
         let fallback_term =
@@ -301,6 +323,8 @@ impl WindowContext {
             touch: Default::default(),
             dirty: Default::default(),
             last_cursor_pos: (0.0, 0.0),
+            shared_profile,
+            last_drag_pos: None,
             fallback_terminal: fallback_term,
             fallback_notifier,
             fallback_search_state: Default::default(),
@@ -488,6 +512,44 @@ impl WindowContext {
         }));
     }
 
+    /// Profile to broadcast when input handling changed this window's live profile.
+    pub fn take_profile_change(&mut self) -> Option<crate::workspace::theme::StudioProfile> {
+        if self.workspace.profile == self.shared_profile {
+            return None;
+        }
+        self.shared_profile = self.workspace.profile.clone();
+        Some(self.shared_profile.clone())
+    }
+
+    /// Adopt a profile changed in another window (theme, font, opacity, sidebar, model picks).
+    pub fn apply_shared_profile(&mut self, profile: &crate::workspace::theme::StudioProfile) {
+        if self.workspace.profile == *profile {
+            return;
+        }
+        let old = mem::replace(&mut self.workspace.profile, profile.clone());
+        self.shared_profile = profile.clone();
+        let ws = &mut self.workspace;
+        if old.last_model != profile.last_model || old.last_provider != profile.last_provider {
+            ws.spawn_defaults.provider = profile.last_provider.clone();
+            ws.spawn_defaults.model = profile.last_model.clone();
+        }
+        if old.last_effort != profile.last_effort {
+            use crate::workspace::effort_picker as ep;
+            let level = profile.last_effort.as_deref().and_then(ep::normalize);
+            ws.model_picker.effort.picked = level;
+            ws.spawn_defaults.env.retain(|k, _| k != ep::ANTHROPIC_ENV && k != ep::OPENAI_ENV);
+            if let Some(level) = level {
+                ws.spawn_defaults.env.extend(ep::spawn_env(level));
+            }
+        }
+        ws.profile_dirty = true;
+        self.sync_studio_profile();
+        self.dirty = true;
+        if self.display.window.has_frame {
+            self.display.window.request_redraw();
+        }
+    }
+
     fn dispatch_workspace_result(
         &mut self,
         res: WorkspaceInputResult,
@@ -543,8 +605,15 @@ impl WindowContext {
     }
 
     /// While the single tab of this window is dragged, move the OS window with the cursor.
-    fn follow_window_drag(&self) {
-        let Some((gx, gy)) = self.workspace.window_drag_grab() else { return };
+    ///
+    /// Called at most once per event batch (not per `CursorMoved`), and only issues a move when
+    /// the target position changed, so the synthetic motion produced by moving the window under
+    /// a still cursor can not feed back into an endless move loop.
+    fn follow_window_drag(&mut self) {
+        let Some((gx, gy)) = self.workspace.window_drag_grab() else {
+            self.last_drag_pos = None;
+            return;
+        };
         let inner = self.display.window.inner_position();
         let outer = self.display.window.outer_position();
         let (sx, sy) = crate::workspace::tab_drag::screen_cursor(inner, self.last_cursor_pos);
@@ -562,7 +631,12 @@ impl WindowContext {
             .map_or((0.0, 0.0), |r| (r.x, r.y));
         let cx = sx - (chip.0 + gx).round() as i32;
         let cy = sy - (chip.1 + gy).round() as i32;
-        self.display.window.set_outer_position(cx - dx, cy - dy);
+        let target = (cx - dx, cy - dy);
+        if outer == Some(target) || self.last_drag_pos == Some(target) {
+            return;
+        }
+        self.last_drag_pos = Some(target);
+        self.display.window.set_outer_position(target.0, target.1);
     }
 
     fn active_pane_viewport(&self) -> (SizeInfo, (f64, f64)) {
@@ -605,6 +679,7 @@ impl WindowContext {
         let win_id = self.id();
         let queued = mem::take(&mut self.event_queue);
         let mut passthrough = Vec::with_capacity(queued.len());
+        let mut drag_moved = false;
 
         for ev in queued {
             match &ev {
@@ -612,15 +687,31 @@ impl WindowContext {
                     self.modifiers = *mods;
                     passthrough.push(ev);
                 },
+                // Never keep a tab/window drag alive without focus: the release may go elsewhere.
+                WinitEvent::WindowEvent { event: WindowEvent::Focused(false), .. } => {
+                    if self.workspace.cancel_tab_drag("focus lost") {
+                        self.dirty = true;
+                    }
+                    passthrough.push(ev);
+                },
                 WinitEvent::WindowEvent { event: WindowEvent::CursorMoved { position, .. }, .. } => {
                     self.last_cursor_pos = (position.x as f32, position.y as f32);
+                    // A lost button release must not leave a drag (or a window chasing the
+                    // cursor) alive: verify the physical button state on every drag motion.
+                    if self.workspace.tab_drag_in_progress()
+                        && !crate::workspace::tab_drag::left_button_down()
+                        && self.workspace.cancel_tab_drag("button up without release event")
+                    {
+                        self.dirty = true;
+                        continue;
+                    }
                     if self.workspace.handle_cursor_moved(
                         self.last_cursor_pos.0,
                         self.last_cursor_pos.1,
                         &self.display.size_info,
                     ) {
                         self.dirty = true;
-                        self.follow_window_drag();
+                        drag_moved = true;
                     } else {
                         if self.workspace.take_hover_dirty() {
                             self.dirty = true;
@@ -683,6 +774,17 @@ impl WindowContext {
                 },
                 _ => passthrough.push(ev),
             }
+        }
+
+        if drag_moved {
+            self.follow_window_drag();
+        }
+
+        if let Some(profile) = self.take_profile_change() {
+            let _ = event_proxy.send_event(Event::new(
+                EventType::ProfileChanged { from: win_id, profile: Box::new(profile) },
+                None,
+            ));
         }
 
         let (pane_size_info, pane_origin) = self.active_pane_viewport();

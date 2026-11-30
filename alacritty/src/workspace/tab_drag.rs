@@ -81,6 +81,23 @@ pub fn screen_cursor(inner: Option<(i32, i32)>, local: (f32, f32)) -> (i32, i32)
     (ix + local.0.round() as i32, iy + local.1.round() as i32)
 }
 
+/// Whether the physical left mouse button is currently held (any window, any process).
+///
+/// Used to end a drag whose button release was never delivered, so a lost release can not
+/// leave a window chasing the cursor.
+pub fn left_button_down() -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
+        // SAFETY: plain Win32 state queries without pointers.
+        let vk = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 { 0x02 } else { VK_LBUTTON };
+        return unsafe { GetAsyncKeyState(vk as i32) } as u16 & 0x8000 != 0;
+    }
+    #[cfg(not(windows))]
+    true
+}
+
 impl Workspace {
     pub fn tab_index(&self, id: TabId) -> Option<usize> {
         self.tabs.iter().position(|t| t.id == id)
@@ -131,7 +148,14 @@ impl Workspace {
         if self.tab_drag.drag.as_ref().is_some_and(|d| d.tab_id == id) {
             self.tab_drag.drag = None;
         }
-        Some(DetachPayload { title: tab.title, root: tab.root, focused_pane: tab.focused_pane, panes })
+        Some(DetachPayload {
+            title: tab.title,
+            root: tab.root,
+            focused_pane: tab.focused_pane,
+            panes,
+            profile: self.profile.clone(),
+            spawn_defaults: self.spawn_defaults.clone(),
+        })
     }
 
     /// Arm a (potential) drag after a press on tab `idx` at window pixel `(px, py)`.
@@ -153,9 +177,21 @@ impl Workspace {
         });
     }
 
-    #[cfg(test)]
     pub fn tab_drag_in_progress(&self) -> bool {
         self.tab_drag.drag.is_some()
+    }
+
+    /// Abort the current drag without moving anything. Returns true when one was armed.
+    pub fn cancel_tab_drag(&mut self, reason: &str) -> bool {
+        match self.tab_drag.drag.take() {
+            Some(d) => {
+                if d.active {
+                    log::info!("tab drag cancelled ({reason})");
+                }
+                true
+            },
+            None => false,
+        }
     }
 
     /// Grab offset when the current drag moves the whole OS window.
@@ -174,6 +210,7 @@ impl Workspace {
                 return Some(false);
             }
             drag.active = true;
+            log::info!("tab drag start (moves_window={})", drag.moves_window);
         }
         if drag.moves_window {
             return Some(true);
@@ -201,6 +238,9 @@ impl Workspace {
     /// Finish a drag on left release. `None` when no drag was armed.
     pub fn tab_drag_release(&mut self) -> Option<WorkspaceInputResult> {
         let drag = self.tab_drag.drag.take()?;
+        if drag.active {
+            log::info!("tab drag end (torn={}, moves_window={})", drag.torn, drag.moves_window);
+        }
         if drag.active && (drag.torn || drag.moves_window) {
             return Some(WorkspaceInputResult::MoveTab {
                 tab_id: drag.tab_id,
@@ -408,6 +448,27 @@ mod tests {
         bar.build(&params, &pal, &mut r, &mut t);
         drop(chips);
         ws.tab_bar = bar;
+    }
+
+    #[test]
+    fn detach_carries_live_profile_not_disk() {
+        let mut ws = ws3();
+        // Unsaved in-memory tweaks (never written to studio.toml).
+        ws.profile.theme = ws.profile.theme.next();
+        ws.profile.font_size_px = 17.5;
+        ws.spawn_defaults.model = Some("live-model".into());
+        let theme = ws.profile.theme;
+        ws.select_tab(1);
+        let payload = ws.detach_active().expect("tab");
+        assert_eq!(payload.profile, ws.profile);
+        let popped = Workspace::from_detached(payload);
+        assert_eq!(popped.profile.theme, theme);
+        assert_eq!(popped.profile.font_size_px, 17.5);
+        assert_eq!(popped.spawn_defaults.model.as_deref(), Some("live-model"));
+        assert!(popped.profile_dirty, "new window must apply the profile to its config");
+        // Tear-off path (take_tab) carries it too.
+        let id = ws.tabs[0].id;
+        assert_eq!(ws.take_tab(id).unwrap().profile.theme, theme);
     }
 
     #[test]

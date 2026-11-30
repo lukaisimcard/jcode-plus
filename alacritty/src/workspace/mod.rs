@@ -252,6 +252,11 @@ pub struct DetachPayload {
     pub root: PaneNode,
     pub focused_pane: PaneId,
     pub panes: HashMap<PaneId, Pane>,
+    /// Live (possibly unsaved) studio profile of the source window, so a popped-out window
+    /// keeps the same theme/font/opacity instead of reloading studio.toml from disk.
+    pub profile: StudioProfile,
+    /// Project folder / model / provider defaults of the source window.
+    pub spawn_defaults: SpawnOptions,
 }
 
 pub struct Tab {
@@ -411,7 +416,7 @@ impl Workspace {
             tabs: vec![tab],
             active_tab: 0,
             panes: payload.panes,
-            profile: StudioProfile::load_or_default(),
+            profile: payload.profile,
             profile_dirty: true,
             tab_sort: TabSortMode::Manual,
             tab_bar: TabBarLayout::default(),
@@ -422,7 +427,7 @@ impl Workspace {
             pane_header_hits: Vec::new(),
             dragging_divider: None,
             alt_scroll_locked: false,
-            spawn_defaults: model_picker::spawn_defaults_from_profile(),
+            spawn_defaults: payload.spawn_defaults,
             save_flash_until: None,
             next_order: 1,
             hover_pos: None,
@@ -512,7 +517,6 @@ impl Workspace {
             },
         }
         self.clear_active_unread();
-        self.profile.show_top_bar = true;
     }
 
     pub fn set_active_title(&mut self, title: &str) {
@@ -830,6 +834,8 @@ impl Workspace {
                 root: tab.root,
                 focused_pane: tab.focused_pane,
                 panes,
+                profile: self.profile.clone(),
+                spawn_defaults: self.spawn_defaults.clone(),
             });
         }
 
@@ -849,6 +855,8 @@ impl Workspace {
                 root: PaneNode::Leaf(pane_id),
                 focused_pane: pane_id,
                 panes,
+                profile: self.profile.clone(),
+                spawn_defaults: self.spawn_defaults.clone(),
             });
         }
         self.detach_active()
