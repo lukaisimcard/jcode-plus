@@ -483,6 +483,16 @@ impl Workspace {
             Action::MoveTabLeft => self.move_active_tab(-1),
             Action::MoveTabRight => self.move_active_tab(1),
             Action::CycleTabSort => self.cycle_tab_sort(),
+            Action::TabToNewWindow | Action::TabToOtherWindow => {
+                let tab_id = self.active_tab().id;
+                let target = if action == Action::TabToNewWindow {
+                    crate::workspace::tab_drag::TabMoveTarget::NewWindow
+                } else {
+                    crate::workspace::tab_drag::TabMoveTarget::OtherWindow
+                };
+                return Some(R::MoveTab { tab_id, target, grab: (40.0, 12.0) });
+            },
+            Action::MergeAllWindows => return Some(R::MergeAllWindows),
             Action::SplitRight => split(self, SplitAxis::Horizontal),
             Action::SplitDown => split(self, SplitAxis::Vertical),
             Action::FocusLeft | Action::FocusRight => {
