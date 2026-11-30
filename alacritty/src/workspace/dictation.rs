@@ -49,8 +49,8 @@ pub enum VoiceEngine {
 impl VoiceEngine {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Auto => "Auto (Windows, offline fallback)",
-            Self::Windows => "Windows online only",
+            Self::Auto => "Auto",
+            Self::Windows => "Windows only",
             Self::Offline => "Offline",
         }
     }

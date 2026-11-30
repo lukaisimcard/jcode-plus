@@ -193,7 +193,7 @@ impl InfoPane {
             },
             InfoKind::Customize => {
                 self.columns = vec!["Setting", "Value", "Click / Enter to Change"];
-                self.col_widths = vec![20, 18, 42];
+                self.col_widths = vec![27, 24, 42];
                 self.sort_col = 0;
                 self.sort_order = SortOrder::Asc;
             },
@@ -379,13 +379,13 @@ impl InfoPane {
                 let v = &p.voice;
                 let voice = [
                     ("Voice Microphone", v.mic_label().to_string(), "Click to cycle input devices. Used only while dictating, then the Windows default is restored", "voice:mic"),
-                    ("Voice Refresh Microphones", "".to_string(), "Re-scan input devices after plugging one in", "voice:mic_refresh"),
-                    ("Voice Engine", v.engine.label().to_string(), "Windows online dictation is most accurate; Offline works without a network", "voice:engine"),
+                    ("Voice Rescan Mics", "Rescan".to_string(), "Re-scan input devices after plugging one in", "voice:mic_refresh"),
+                    ("Voice Engine", v.engine.label().to_string(), "Auto: Windows online dictation (most accurate), offline if unavailable", "voice:engine"),
                     ("Voice Language", v.language_label().to_string(), "Recognizer language (falls back to the system language if not installed)", "voice:language"),
                     ("Voice Pause", format!("{:.1} s", v.pause_ms as f32 / 1000.0), "Silence that ends a phrase. Raise it if words get cut off", "voice:pause"),
                     ("Voice Auto-send", on_off(v.auto_send).to_string(), "Press Enter for you when you stop dictating", "voice:auto_send"),
-                    ("Windows Sound Input", "ms-settings:sound".to_string(), "Open Windows sound settings to test levels or set the default mic", "voice:win_sound"),
-                    ("Windows Speech Privacy", "ms-settings:privacy-speech".to_string(), "Turn on Online speech recognition for the Windows engine", "voice:win_speech"),
+                    ("Windows Sound", "Open".to_string(), "Windows sound settings: test mic levels or set the default input", "voice:win_sound"),
+                    ("Windows Speech", "Open".to_string(), "Turn on Online speech recognition for the Windows engine", "voice:win_speech"),
                 ];
                 for (setting, value, desc, action) in voice {
                     self.rows.push(InfoRow {
@@ -664,8 +664,12 @@ impl InfoPane {
                     break;
                 }
                 let w = self.col_widths.get(i).copied().unwrap_or(16);
+                // The last column takes whatever width is left (clipped to the pane below).
+                let last = i + 1 == row.cells.len();
                 match self.cell_icon(row, i) {
+                    Some(icon) if last => line.push_str(&icons::labeled(icon, cell, w)),
                     Some(icon) => line.push_str(&pad_clip(&icons::labeled(icon, cell, w), w)),
+                    None if last => line.push_str(cell),
                     None => line.push_str(&pad_clip(cell, w)),
                 }
                 line.push_str("  ");
