@@ -854,8 +854,10 @@ impl Display {
 
         // Resize renderer.
         if renderer_update.resize {
-            let width = NonZeroU32::new(self.size_info.width() as u32).unwrap();
-            let height = NonZeroU32::new(self.size_info.height() as u32).unwrap();
+            // Never resize the GL surface to 0 (minimize / tiny window races): clamp to 1px.
+            let width = NonZeroU32::new(self.size_info.width().max(1.) as u32).unwrap_or(NonZeroU32::MIN);
+            let height =
+                NonZeroU32::new(self.size_info.height().max(1.) as u32).unwrap_or(NonZeroU32::MIN);
             self.surface.resize(&self.context, width, height);
         }
 

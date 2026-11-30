@@ -862,7 +862,10 @@ impl Workspace {
     }
 
     pub fn close_active_pane(&mut self) -> bool {
-        let tab_idx = self.active_tab;
+        if self.tabs.is_empty() {
+            return true;
+        }
+        let tab_idx = self.active_tab.min(self.tabs.len() - 1);
         let target = self.tabs[tab_idx].focused_pane;
         self.close_pane_in_tab(tab_idx, target)
     }
@@ -887,6 +890,9 @@ impl Workspace {
     }
 
     fn close_pane_in_tab(&mut self, tab_idx: usize, target: PaneId) -> bool {
+        if tab_idx >= self.tabs.len() {
+            return self.tabs.is_empty();
+        }
         if self.tabs[tab_idx].root.leaf_count() <= 1 {
             return self.close_tab(tab_idx);
         }
@@ -2178,6 +2184,22 @@ mod tests {
         let detached = ws.detach_active().expect("detaches focused split pane");
         assert_eq!(detached.title, "Two");
         assert_eq!(ws.tabs[0].root.leaf_count(), 1);
+    }
+
+    #[test]
+    fn close_active_pane_with_stale_tab_index_does_not_panic() {
+        let p1 = test_info_pane("One", InfoKind::Diagnostics);
+        let p2 = test_info_pane("Two", InfoKind::Graphics);
+        let mut ws = Workspace::from_initial_pane(p1);
+        ws.split_active_pane(p2, SplitAxis::Horizontal, true);
+        // Index left behind by a tab move/merge in another window.
+        ws.active_tab = 7;
+        assert!(!ws.close_active_pane());
+        assert_eq!(ws.tabs[0].root.leaf_count(), 1);
+        // Last pane closes the last tab; further closes stay harmless.
+        assert!(ws.close_active_pane());
+        assert!(ws.tabs.is_empty());
+        assert!(ws.close_active_pane());
     }
 
     #[test]

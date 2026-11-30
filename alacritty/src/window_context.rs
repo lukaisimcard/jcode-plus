@@ -464,8 +464,16 @@ impl WindowContext {
             self.dirty = true;
         }
         self.workspace.compute_layout_and_resize_ptys(&self.display.size_info);
-        let overlay = self.workspace.build_overlay(&self.display.size_info, &self.config);
-        self.display.set_workspace_overlay(overlay);
+        // Chrome is rebuilt from workspace state every frame; a bug there should cost one frame
+        // of chrome, not the whole app (and every running jcode session with it).
+        let (workspace, size_info, config) = (&mut self.workspace, &self.display.size_info, &self.config);
+        #[cfg(windows)]
+        let overlay = crate::panic::recoverable("workspace overlay", || {
+            workspace.build_overlay(size_info, config)
+        });
+        #[cfg(not(windows))]
+        let overlay = Some(workspace.build_overlay(size_info, config));
+        self.display.set_workspace_overlay(overlay.unwrap_or_default());
 
         if self.workspace.is_stock_single_terminal() {
             let active_id = self.workspace.active_pane_id();

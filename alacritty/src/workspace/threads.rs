@@ -699,7 +699,7 @@ fn read_meta(path: &Path) -> Option<RawMeta> {
 
 fn parse_meta(head: &str, tail: &str) -> RawMeta {
     // Top-level header fields come before "messages".
-    let header_end = head.find("\"messages\":[").unwrap_or(head.len().min(2048));
+    let header_end = head.find("\"messages\":[").unwrap_or_else(|| floor_char_boundary(head, 2048));
     let header = &head[..header_end];
     // Top-level trailer fields come after the last message and before "env_snapshots".
     let whole = if tail.is_empty() { head } else { tail };
@@ -761,6 +761,15 @@ fn json_string_field(hay: &str, key: &str, last: bool) -> Option<String> {
     let i = if last { hay.rfind(&pat)? } else { hay.find(&pat)? };
     let (s, complete) = decode_json_string(&hay[i + pat.len()..]);
     complete.then_some(s)
+}
+
+/// Largest char boundary `<= max` (slicing a `str` mid-codepoint panics).
+fn floor_char_boundary(s: &str, max: usize) -> usize {
+    let mut i = max.min(s.len());
+    while !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
 }
 
 /// Decode a JSON string body (after the opening quote). Tolerates truncation: returns
@@ -1227,6 +1236,15 @@ mod tests {
     fn decode_json_string_handles_escapes_and_truncation() {
         assert_eq!(decode_json_string(r#"a\nb \"q\" \u00e9\ud83d\ude00" rest"#), ("a\nb \"q\" \u{e9}\u{1F600}".into(), true));
         assert_eq!(decode_json_string("abc"), ("abc".into(), false));
+    }
+
+    #[test]
+    fn parse_meta_without_messages_key_survives_multibyte_at_cut() {
+        // 2047 ASCII bytes then a 3-byte char straddling the 2048 cap.
+        let head = format!("{}\u{20ac}tail", "a".repeat(2047));
+        let _ = parse_meta(&head, "");
+        assert_eq!(floor_char_boundary(&head, 2048), 2047);
+        assert_eq!(floor_char_boundary("ab", 99), 2);
     }
 
     #[test]
