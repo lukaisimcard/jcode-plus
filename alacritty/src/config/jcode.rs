@@ -19,8 +19,14 @@ pub const SHELL_ONLY_ENV: &str = "JCODE_PLUS_SHELL_ONLY";
 /// Config directory and file stems checked for jcode+.
 pub const CONFIG_NAMES: [&str; 2] = ["jcode+", "jcode-plus"];
 
-/// Resolve the portable `jcode+` root directory (project root when running from `target/`,
-/// otherwise the directory containing the executable).
+/// Marker file next to `jcode-plus.exe` that makes a build portable (settings in
+/// `.jcode-plus\` beside the executable). The portable zip ships it; the installer does not.
+pub const PORTABLE_MARKER: &str = "portable.txt";
+
+/// Resolve the portable `jcode+` root directory: the project root when running from a source
+/// checkout's `target/`, or the executable's folder when it is a portable install (marker file
+/// or an existing `.jcode-plus\` there). `None` for installed copies, which keep settings in
+/// the per-user config directory.
 pub fn studio_root_dir() -> Option<PathBuf> {
     let exe = env::current_exe().ok()?;
     let exe_dir = exe.parent()?;
@@ -29,7 +35,11 @@ pub fn studio_root_dir() -> Option<PathBuf> {
             return Some(ancestor.to_path_buf());
         }
     }
-    Some(exe_dir.to_path_buf())
+    is_portable_dir(exe_dir).then(|| exe_dir.to_path_buf())
+}
+
+fn is_portable_dir(dir: &Path) -> bool {
+    dir.join(PORTABLE_MARKER).is_file() || dir.join(".jcode-plus").is_dir()
 }
 
 /// Primary config directory for jcode+ studio & settings files.
@@ -163,6 +173,17 @@ mod tests {
         assert!(env.contains(&("TERM_PROGRAM".into(), "jcode+".into())));
         assert!(env.contains(&("JCODE_PLUS".into(), "1".into())));
         assert!(env.contains(&("KITTY_WINDOW_ID".into(), "7".into())));
+    }
+
+    #[test]
+    fn portable_only_with_marker_or_existing_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!is_portable_dir(dir.path()), "an installed copy keeps settings per user");
+        std::fs::write(dir.path().join(PORTABLE_MARKER), b"").unwrap();
+        assert!(is_portable_dir(dir.path()));
+        let old = tempfile::tempdir().unwrap();
+        std::fs::create_dir(old.path().join(".jcode-plus")).unwrap();
+        assert!(is_portable_dir(old.path()), "existing portable folders keep working");
     }
 
     #[test]

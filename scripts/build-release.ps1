@@ -6,17 +6,19 @@
 param(
     [ValidateSet("gnu", "msvc")]
     [string]$Toolchain = "gnu",
-    [string]$Out = ""
+    [string]$Out = "",
+    # Cargo target dir (default target-gnu / target); use another one while jcode+ is running.
+    [string]$TargetDir = ""
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 try {
     if ($Toolchain -eq "gnu") {
-        $targetDir = Join-Path $root "target-gnu"
+        $targetDir = if ($TargetDir) { $TargetDir } else { Join-Path $root "target-gnu" }
         & cargo +1.98.1-x86_64-pc-windows-gnu build --release -p alacritty --bin jcode-plus --target-dir $targetDir
     } else {
-        $targetDir = Join-Path $root "target"
+        $targetDir = if ($TargetDir) { $TargetDir } else { Join-Path $root "target" }
         & cargo build --release -p alacritty --bin jcode-plus --target-dir $targetDir
     }
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed ($LASTEXITCODE)" }

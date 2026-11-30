@@ -192,7 +192,7 @@ impl InfoPane {
                 self.sort_order = SortOrder::Asc;
             },
             InfoKind::Customize => {
-                self.columns = vec!["Setting", "Value", "Click / Enter to Change"];
+                self.columns = vec!["Setting", "Value", "Click / Enter for the next option"];
                 self.col_widths = vec![27, 24, 42];
                 self.sort_col = 0;
                 self.sort_order = SortOrder::Asc;
@@ -558,7 +558,7 @@ impl InfoPane {
         let hints = if ext {
             crate::workspace::ext_views::hints(self.kind).to_string()
         } else if self.kind == InfoKind::Customize {
-            "Click or Enter to apply  \u{00b7}  k switch view".to_string()
+            "Click or Enter to cycle through the options  \u{00b7}  k switch view".to_string()
         } else if self.kind == InfoKind::Graphics {
             "Enter copies the image  \u{00b7}  Alt+O opens it in the viewer  \u{00b7}  k view".to_string()
         } else {
