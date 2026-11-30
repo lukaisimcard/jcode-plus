@@ -532,6 +532,7 @@ impl Workspace {
             Action::CompactThread => {
                 self.ext_compact_focused();
             },
+            Action::CopyImage => self.copy_image_action(window_size, window_id, proxy),
             Action::CheatSheet => {
                 if self.is_stock_single_terminal() {
                     return None;

@@ -34,6 +34,7 @@ use crate::workspace::icons::Icon;
 use crate::workspace::theme::StudioProfile;
 
 pub mod chrome;
+pub mod copy_media;
 pub mod dropdown;
 pub mod effort_picker;
 pub mod ext_views;
@@ -983,7 +984,8 @@ impl Workspace {
 
     pub fn info_snapshot(&self) -> InfoContextSnapshot {
         let mut active_images = Vec::new();
-        if let Some(pane) = self.active_pane() {
+        // The Images view is itself the focused pane, so list every terminal's visible images.
+        for pane in self.panes.values() {
             if let PaneKind::Terminal(tp) = &pane.kind {
                 let term = tp.terminal.lock();
                 let gfx = term.renderable_graphics();
@@ -1682,6 +1684,19 @@ impl Workspace {
         }
         if let Some(sess_id) = payload.strip_prefix("resume:") {
             self.open_thread(sess_id, config, *window_size, window_id, proxy);
+            return;
+        }
+        if let Some(id) = payload.strip_prefix("image:").and_then(|id| id.parse::<u32>().ok()) {
+            let hint = match self.image_by_id(id) {
+                Some(img) => {
+                    copy_media::spawn_copy(img, window_id, proxy.clone());
+                    format!("Copying image #{id} to the clipboard")
+                },
+                None => format!("Image #{id} is no longer available"),
+            };
+            if let Some(PaneKind::Info(info)) = self.active_pane_mut().map(|p| &mut p.kind) {
+                info.status_hint = hint;
+            }
             return;
         }
         clipboard_copy(payload);
