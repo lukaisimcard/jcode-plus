@@ -622,6 +622,8 @@ pub struct StudioProfile {
     /// Actions not listed use their defaults (Settings "Keyboard Shortcuts").
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub keybinds: crate::workspace::keybinds::Overrides,
+    /// Reopen the saved workspace (windows, tabs, splits, jcode threads) on launch.
+    pub restore_workspace: bool,
 }
 
 impl Default for StudioProfile {
@@ -645,6 +647,7 @@ impl Default for StudioProfile {
             last_effort: None,
             icons: crate::workspace::icons::IconStyle::Symbols,
             keybinds: Default::default(),
+            restore_workspace: true,
         }
     }
 }

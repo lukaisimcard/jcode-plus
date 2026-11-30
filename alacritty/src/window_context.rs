@@ -293,16 +293,26 @@ impl WindowContext {
         } else {
             Default::default()
         };
-        let initial_pane = Pane::spawn_terminal_opts(
+        // Workspace restore (session_store) replaces the fresh first pane when stashed.
+        let restored = crate::workspace::session_store::take_initial_workspace(
             &config,
             initial_pane_size,
             win_id,
-            proxy.clone(),
-            Some(&options),
-            &spawn,
-            None,
-        )?;
-        let mut workspace = Workspace::from_initial_pane(initial_pane);
+            &proxy,
+            &profile,
+        );
+        let mut workspace = match restored {
+            Some(ws) => ws,
+            None => Workspace::from_initial_pane(Pane::spawn_terminal_opts(
+                &config,
+                initial_pane_size,
+                win_id,
+                proxy.clone(),
+                Some(&options),
+                &spawn,
+                None,
+            )?),
+        };
         workspace.ui_cell = display.ui_cell();
         let shared_profile = workspace.profile.clone();
 
@@ -806,6 +816,7 @@ impl WindowContext {
                 None,
             ));
         }
+        crate::workspace::session_store::after_input(&mut self.workspace, win_id, event_proxy, scheduler);
 
         let (pane_size_info, pane_origin) = self.active_pane_viewport();
         if let Some(resize) = self.workspace.sidebar_ui.take_cursor_change() {

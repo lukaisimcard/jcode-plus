@@ -43,6 +43,7 @@ pub mod layout;
 pub mod model_picker;
 pub mod models;
 pub mod projects;
+pub mod session_store;
 pub mod shortcuts_ui;
 pub mod sidebar;
 pub mod sidebar_geom;
@@ -76,6 +77,7 @@ pub struct TerminalPaneData {
 
 impl Drop for TerminalPaneData {
     fn drop(&mut self) {
+        session_store::pane_dropped(Arc::as_ptr(&self.terminal) as usize);
         let _ = self.notifier.0.send(Msg::Shutdown);
     }
 }
@@ -184,13 +186,15 @@ impl Pane {
         )?;
         let loop_tx = event_loop.channel();
         let _io_thread = event_loop.spawn();
+        let id = next_pane_id();
+        session_store::note_spawn(id, Arc::as_ptr(&terminal) as usize, spawn);
 
         if config.cursor.style().blinking {
             event_proxy.send_event(TerminalEvent::CursorBlinkingChange.into());
         }
 
         Ok(Self {
-            id: next_pane_id(),
+            id,
             title: title_override.unwrap_or_else(|| "jcode".to_string()),
             last_activity: Instant::now(),
             has_unread: false,
@@ -360,6 +364,8 @@ pub struct Workspace {
     pub keymap: keybinds::Keymap,
     /// Keyboard Shortcuts view + cheat sheet state.
     pub shortcuts: shortcuts_ui::ShortcutsUi,
+    /// Workspace save / restore requests and toast.
+    pub save_ui: session_store::SaveUi,
 }
 
 impl Workspace {
@@ -423,6 +429,7 @@ impl Workspace {
             stopq: Default::default(),
             keymap: Default::default(),
             shortcuts: Default::default(),
+            save_ui: Default::default(),
         }
     }
 
@@ -464,6 +471,7 @@ impl Workspace {
             stopq: Default::default(),
             keymap: Default::default(),
             shortcuts: Default::default(),
+            save_ui: Default::default(),
         }
     }
 
@@ -1050,7 +1058,7 @@ impl Workspace {
                 true
             },
             "custom:save" => {
-                let _ = self.profile.save();
+                self.request_workspace_save();
                 self.save_flash_until = Some(Instant::now() + Duration::from_secs(2));
                 true
             },
@@ -1059,7 +1067,7 @@ impl Workspace {
                 self.open_or_focus_info_tab(InfoKind::Shortcuts, &snap);
                 true
             },
-            _ => false,
+            other => self.session_action(other),
         }
     }
 
@@ -1430,6 +1438,7 @@ impl Workspace {
         self.build_stopq_overlay(window_size, &pal, &mut overlay);
         self.build_tab_drag_overlay(win_w, win_h, cw, ch, &pal, &mut overlay);
         self.build_cheat_sheet(win_w, win_h, cw, ch, &pal, &mut overlay);
+        self.build_save_toast(win_w, win_h, cw, ch, &pal, &mut overlay);
         overlay
     }
 

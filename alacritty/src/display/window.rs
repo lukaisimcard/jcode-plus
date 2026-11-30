@@ -549,6 +549,11 @@ impl Window {
     pub fn raise(&self) {
         self.window.focus_window();
     }
+
+    /// Whether the window is maximized (workspace save).
+    pub fn is_maximized(&self) -> bool {
+        self.window.is_maximized()
+    }
 }
 
 bitflags! {

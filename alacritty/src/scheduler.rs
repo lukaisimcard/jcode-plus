@@ -29,6 +29,10 @@ pub enum Topic {
     BlinkCursor,
     BlinkTimeout,
     Frame,
+    /// Debounced whole-workspace autosave (`workspace::session_store`).
+    WorkspaceAutosave,
+    /// Clears a window's save/restore toast.
+    WorkspaceToast,
 }
 
 /// Event scheduled to be emitted at a specific time.

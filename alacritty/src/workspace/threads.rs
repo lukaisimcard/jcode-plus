@@ -244,6 +244,22 @@ pub fn pane_thread(pane: PaneId) -> Option<String> {
     state().pane_threads.get(&pane).cloned()
 }
 
+/// Link `pane` to thread `id` (workspace restore resumes it with `--resume`).
+pub fn link_pane(pane: PaneId, id: &str) {
+    let mut st = state();
+    st.pending_new.remove(&pane);
+    st.known_panes.insert(pane);
+    st.pane_threads.insert(pane, id.to_string());
+}
+
+/// Forget a closed pane's thread link.
+pub fn forget_pane(pane: PaneId) {
+    let mut st = state();
+    st.pane_threads.remove(&pane);
+    st.pending_new.remove(&pane);
+    st.known_panes.remove(&pane);
+}
+
 // ---------------------------------------------------------------------------------------------
 // Scanning
 // ---------------------------------------------------------------------------------------------
@@ -1160,13 +1176,12 @@ impl Workspace {
         }
         // New terminal panes (not resumed): remember when they appeared so the jcode session
         // they create can be linked to them once the scanner sees it.
-        if st.known_panes.len() != self.panes.len() || self.panes.keys().any(|p| !st.known_panes.contains(p)) {
+        // The state is shared by all windows: closed panes are forgotten via `forget_pane`
+        // (terminal drop), never by retaining only this window's panes.
+        if self.panes.keys().any(|p| !st.known_panes.contains(p)) {
             let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
             let cwd = self.spawn_defaults.cwd.as_deref().map(projects::path_key);
             let panes: Vec<(PaneId, bool)> = self.panes.iter().map(|(id, p)| (*id, p.is_terminal())).collect();
-            st.known_panes.retain(|p| panes.iter().any(|(id, _)| id == p));
-            st.pending_new.retain(|p, _| panes.iter().any(|(id, _)| id == p));
-            st.pane_threads.retain(|p, _| panes.iter().any(|(id, _)| id == p));
             for (id, is_term) in panes {
                 if st.known_panes.insert(id) && is_term && !st.pane_threads.contains_key(&id) {
                     st.pending_new.insert(id, (now, cwd.clone()));

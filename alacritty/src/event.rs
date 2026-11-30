@@ -64,6 +64,9 @@ use crate::polling::ipc::{self, SocketReply};
 use crate::scheduler::{Scheduler, TimerId, Topic};
 use crate::window_context::WindowContext;
 
+#[path = "event_session.rs"]
+mod session;
+
 /// Duration after the last user input until an unlimited search is performed.
 pub const TYPING_SEARCH_DELAY: Duration = Duration::from_millis(500);
 
@@ -97,6 +100,8 @@ pub struct Processor {
     global_ipc_options: ParsedOptions,
     cli_options: CliOptions,
     config: Rc<UiConfig>,
+    /// Saved workspace being loaded off the UI thread for restore at launch.
+    restore_preload: Option<std::thread::JoinHandle<Option<crate::workspace::session_store::WorkspaceSnapshot>>>,
 }
 
 impl Processor {
@@ -109,6 +114,7 @@ impl Processor {
         let proxy = event_loop.create_proxy();
         let scheduler = Scheduler::new(proxy.clone());
         let initial_window_options = Some(cli_options.window_options.clone());
+        let restore_preload = Some(crate::workspace::session_store::preload());
 
         // Disable all device events, since we don't care about them.
         event_loop.listen_device_events(DeviceEvents::Never);
@@ -140,6 +146,7 @@ impl Processor {
             #[cfg(unix)]
             global_ipc_options: Default::default(),
             config_monitor,
+            restore_preload,
         }
     }
 
@@ -380,7 +387,11 @@ impl ApplicationHandler<Event> for Processor {
         }
 
         if let Some(window_options) = self.initial_window_options.take() {
-            if let Err(err) = self.create_initial_window(event_loop, window_options) {
+            let res = match self.restore_at_launch(event_loop, &window_options) {
+                Some(res) => res,
+                None => self.create_initial_window(event_loop, window_options),
+            };
+            if let Err(err) = res {
                 self.initial_window_error = Some(err);
                 event_loop.exit();
                 return;
@@ -431,8 +442,14 @@ impl ApplicationHandler<Event> for Processor {
             info!(target: LOG_TARGET_WINIT, "{event:?}");
         }
 
+        // Workspace save / restore (event_session.rs); arms the autosave on structure changes.
+        let Some((payload, window_id)) = self.session_event(event_loop, event.payload, event.window_id)
+        else {
+            return;
+        };
+
         // Handle events which don't mandate the WindowId.
-        match (event.payload, event.window_id.as_ref()) {
+        match (payload, window_id.as_ref()) {
             // Process IPC config update.
             #[cfg(unix)]
             (EventType::IpcConfig(ipc_config), window_id) => {
@@ -628,6 +645,9 @@ impl ApplicationHandler<Event> for Processor {
 
                 // Shutdown if no more terminals are open.
                 if self.windows.is_empty() && !self.cli_options.daemon {
+                    // Clean exit: keep the last window's layout for the next launch.
+                    crate::workspace::session_store::save_on_exit(&window_context);
+
                     // Write ref tests of last window to disk.
                     if self.config.debug.ref_test {
                         window_context.write_ref_test_results();
@@ -778,6 +798,19 @@ pub enum EventType {
         from: WindowId,
         profile: Box<crate::workspace::theme::StudioProfile>,
     },
+    /// Snapshot every window to workspace.json (status bar Save, autosave timer).
+    /// `reply_to` gets a "Saved ..." toast.
+    SaveWorkspace {
+        reply_to: Option<WindowId>,
+    },
+    /// Reopen the saved workspace's windows (threads already open are skipped). `plan` is
+    /// `None` until it was loaded and validated off the UI thread.
+    RestoreWorkspace {
+        from: WindowId,
+        plan: Option<Arc<crate::workspace::session_store::WorkspaceSnapshot>>,
+    },
+    /// Show (or with `None` clear) a window's save/restore toast.
+    WorkspaceToast(Option<String>),
     #[cfg(unix)]
     IpcConfig(IpcConfig),
     #[cfg(unix)]
@@ -2193,6 +2226,9 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
                 | EventType::MoveTab { .. }
                 | EventType::MergeAllWindows { .. }
                 | EventType::ProfileChanged { .. }
+                | EventType::SaveWorkspace { .. }
+                | EventType::RestoreWorkspace { .. }
+                | EventType::WorkspaceToast(_)
                 | EventType::Frame => (),
             },
             WinitEvent::WindowEvent { event, .. } => {

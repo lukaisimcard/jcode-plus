@@ -262,6 +262,7 @@ impl Workspace {
         }
         items.push(DropdownItem::option("Merge into other window", "tab:merge", false));
         items.push(DropdownItem::option("Merge all windows here", "tab:merge_all", false));
+        items.push(DropdownItem::option("Restore last workspace", "custom:restore_workspace", false));
         items.push(DropdownItem::option("Close tab", "tab:close", false));
         let menu = &mut self.tab_drag.menu;
         menu.searchable = false;
@@ -314,6 +315,10 @@ impl Workspace {
             "tab:new_window" => move_to(TabMoveTarget::NewWindow),
             "tab:merge" => move_to(TabMoveTarget::OtherWindow),
             "tab:merge_all" => WorkspaceInputResult::MergeAllWindows,
+            "custom:restore_workspace" => {
+                self.session_action(action);
+                WorkspaceInputResult::Consumed
+            },
             "tab:close" => match self.tab_index(tab_id) {
                 Some(idx) if self.close_tab(idx) => WorkspaceInputResult::CloseWindow,
                 _ => WorkspaceInputResult::Consumed,

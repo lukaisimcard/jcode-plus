@@ -322,6 +322,9 @@ impl InfoPane {
                     ("jcode Emoji", on_off(icons::jcode_emoji()).to_string(), "jcode [display] emoji (backs up config.toml, applies to new threads)", "custom:jcode_emoji"),
                     ("Keyboard Shortcuts", format!("{} custom", p.keybinds.len()), "View and change shortcuts (Ctrl+/ shows a cheat sheet)", "custom:shortcuts"),
                     ("Save Studio Config", "studio.toml".to_string(), "Persist theme, font, and layout settings to disk", "custom:save"),
+                    ("Restore Workspace on Launch", on_off(p.restore_workspace).to_string(), "Reopen saved windows, tabs, splits and threads at startup", "custom:restore_toggle"),
+                    ("Save Workspace Now", "workspace.json".to_string(), "Save all windows, tabs, splits and thread ids (autosaves too)", "custom:save_workspace"),
+                    ("Restore Last Workspace", "workspace.json".to_string(), "Reopen saved windows whose threads are not open", "custom:restore_workspace"),
                 ];
                 for (setting, value, desc, action) in items {
                     self.rows.push(InfoRow {
