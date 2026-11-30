@@ -1,6 +1,8 @@
-//! Sidebar ACTIVE section: every jcode pane in this window with its project, a short summary
-//! of what it is doing, and its turn state. Rows have a Stop (while working) or Resume (after
-//! a stop) button, and clicking a row focuses that pane's tab.
+//! Sidebar ACTIVE section: every jcode pane in every jcode+ window with its project, a short
+//! summary of what it is doing, and its turn state. Rows have a Stop (while working) or Resume
+//! (after a stop) button, and clicking a row focuses that pane's tab (raising its window when
+//! the pane lives in another, popped-out window). Other windows' rows are pushed in by the
+//! event `Processor` (`Workspace::peer_agents`).
 //!
 //! Built once per frame from cached state only: the pane's title-derived busy state
 //! (`stop_queue`), the thread index (`threads`) and launch folders (`session_store`). No IO.
@@ -49,6 +51,16 @@ pub struct ActiveAgent {
     pub queued: u32,
     /// The pane is the focused pane of the visible tab.
     pub focused: bool,
+    /// The pane lives in another window (actions are routed through the `Processor`).
+    pub remote: bool,
+}
+
+/// Action on an ACTIVE row whose pane lives in another window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgentAction {
+    Focus,
+    Stop,
+    Resume,
 }
 
 impl ActiveAgent {
@@ -112,11 +124,25 @@ impl Workspace {
                     elapsed: s.elapsed.clone(),
                     queued: s.queued,
                     focused: ti == self.active_tab && id == focused,
+                    remote: false,
                 });
             }
         }
         out.sort_by_key(|a| a.state.rank());
         out
+    }
+
+    /// This window's agents plus the other windows' ones, working first (stable: local first).
+    pub fn all_agents(&self) -> Vec<ActiveAgent> {
+        let mut out = self.active_agents();
+        out.extend(self.peer_agents.iter().filter(|a| !self.panes.contains_key(&a.pane)).cloned());
+        out.sort_by_key(|a| a.state.rank());
+        out
+    }
+
+    /// Whether `id` is a pane of another window shown in the ACTIVE section.
+    pub fn is_peer_agent(&self, id: PaneId) -> bool {
+        !self.panes.contains_key(&id) && self.peer_agents.iter().any(|a| a.pane == id)
     }
 
     /// Show the tab holding `id` and focus that pane. Returns false when it is gone.
@@ -241,6 +267,7 @@ mod tests {
             elapsed: "~9s".into(),
             queued: 0,
             focused: false,
+            remote: false,
         }
     }
 

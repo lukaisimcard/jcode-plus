@@ -285,6 +285,73 @@ impl Processor {
         }
     }
 
+    /// Give every window the ACTIVE agents of all the other windows, so the sidebar's ACTIVE
+    /// section lists every jcode pane even in popped-out windows.
+    fn sync_peer_agents(&mut self) {
+        use crate::workspace::active_agents::ActiveAgent;
+        let all: Vec<(WindowId, Vec<ActiveAgent>)> = if self.windows.len() > 1 {
+            self.windows
+                .iter()
+                .map(|(id, w)| {
+                    let mut list = w.workspace.active_agents();
+                    for a in &mut list {
+                        a.remote = true;
+                        a.focused = false;
+                    }
+                    (*id, list)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut redraw = Vec::new();
+        for (id, w) in self.windows.iter_mut() {
+            let peers: Vec<ActiveAgent> = all
+                .iter()
+                .filter(|(other, _)| other != id)
+                .flat_map(|(_, list)| list.iter().cloned())
+                .collect();
+            if w.workspace.peer_agents != peers {
+                w.workspace.peer_agents = peers;
+                redraw.push(*id);
+            }
+        }
+        for id in redraw {
+            self.request_redraw_of(id);
+        }
+    }
+
+    /// Run an ACTIVE row action on the window that owns `pane`.
+    fn peer_agent_action(
+        &mut self,
+        pane: crate::workspace::layout::PaneId,
+        action: crate::workspace::active_agents::AgentAction,
+    ) {
+        use crate::workspace::active_agents::AgentAction;
+        let Some((id, win)) =
+            self.windows.iter_mut().find(|(_, w)| w.workspace.panes.contains_key(&pane))
+        else {
+            return;
+        };
+        let id = *id;
+        match action {
+            AgentAction::Focus => {
+                if win.workspace.focus_pane(pane) {
+                    win.display.window.set_minimized(false);
+                    win.display.window.raise();
+                }
+            },
+            AgentAction::Stop => {
+                win.workspace.stopq_stop(pane);
+            },
+            AgentAction::Resume => {
+                win.workspace.stopq_resume(pane);
+            },
+        }
+        self.request_redraw_of(id);
+        self.sync_peer_agents();
+    }
+
     /// Drop `id` if its workspace no longer has any tab.
     fn close_if_empty(&mut self, id: WindowId) {
         if self.windows.get(&id).is_some_and(|w| w.workspace.tabs.is_empty()) {
@@ -634,6 +701,7 @@ impl ApplicationHandler<Event> for Processor {
                 self.move_tab(event_loop, from, tab_id, target, grab);
             },
             (EventType::MergeAllWindows { into }, _) => self.merge_all_windows(into),
+            (EventType::PeerAgent { pane, action }, _) => self.peer_agent_action(pane, action),
             (EventType::ProfileChanged { from, profile }, _) => {
                 for (id, win) in self.windows.iter_mut() {
                     if *id != from {
@@ -736,6 +804,7 @@ impl ApplicationHandler<Event> for Processor {
         }
 
         self.update_drop_targets();
+        self.sync_peer_agents();
 
         // Update the scheduler after event processing to ensure
         // the event loop deadline is as accurate as possible.
@@ -832,6 +901,11 @@ pub enum EventType {
     /// Merge every other window's tabs into `into`.
     MergeAllWindows {
         into: WindowId,
+    },
+    /// Sidebar ACTIVE row action on a pane owned by another window.
+    PeerAgent {
+        pane: crate::workspace::layout::PaneId,
+        action: crate::workspace::active_agents::AgentAction,
     },
     /// Window `from` changed the live studio profile; every other window adopts it.
     ProfileChanged {
@@ -2294,6 +2368,7 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
                 | EventType::AttachToOtherWindow { .. }
                 | EventType::MoveTab { .. }
                 | EventType::MergeAllWindows { .. }
+                | EventType::PeerAgent { .. }
                 | EventType::ProfileChanged { .. }
                 | EventType::SaveWorkspace { .. }
                 | EventType::RestoreWorkspace { .. }

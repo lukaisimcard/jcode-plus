@@ -688,6 +688,11 @@ impl WindowContext {
                 self.dirty = true;
                 true
             },
+            WorkspaceInputResult::PeerAgent(pane, action) => {
+                let _ = event_proxy.send_event(Event::new(EventType::PeerAgent { pane, action }, None));
+                self.dirty = true;
+                true
+            },
         }
     }
 

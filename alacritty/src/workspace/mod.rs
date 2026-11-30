@@ -386,6 +386,8 @@ pub struct Workspace {
     pub tab_drag: tab_drag::TabDragState,
     /// Number of other jcode+ windows (set by the event processor), drives the Merge back action.
     pub peer_windows: usize,
+    /// ACTIVE agents of the other jcode+ windows (set by the event processor).
+    pub peer_agents: Vec<active_agents::ActiveAgent>,
     /// Another window is dragging a tab/window over this tab strip: highlight it as a drop target.
     pub drop_hover: bool,
     /// Stop / Queue composer popover and hit zones.
@@ -469,6 +471,7 @@ impl Workspace {
             sidebar_ui: Default::default(),
             tab_drag: Default::default(),
             peer_windows: 0,
+            peer_agents: Vec::new(),
             drop_hover: false,
             stopq: Default::default(),
             agent_notify: Default::default(),
@@ -521,6 +524,7 @@ impl Workspace {
             sidebar_ui: Default::default(),
             tab_drag: Default::default(),
             peer_windows: 0,
+            peer_agents: Vec::new(),
             drop_hover: false,
             stopq: Default::default(),
             agent_notify: Default::default(),
@@ -1486,7 +1490,7 @@ impl Workspace {
         if self.profile.show_sidebar && sidebar_rect.width >= 8.0 {
             self.sync_projects_view();
             self.sidebar.usage = Some(usage::snapshot(self.sidebar.wake.as_ref()));
-            self.sidebar.agents = self.active_agents();
+            self.sidebar.agents = self.all_agents();
             let side_opts = self.sidebar_opts();
             let side_tabs: Vec<SidebarTabItem<'_>> = self
                 .tabs
@@ -1631,6 +1635,8 @@ pub enum WorkspaceInputResult {
     MoveTab { tab_id: TabId, target: tab_drag::TabMoveTarget, grab: (f32, f32) },
     /// Pull every tab of every other jcode+ window into this one.
     MergeAllWindows,
+    /// ACTIVE row action on a pane that lives in another window (executed by the `Processor`).
+    PeerAgent(PaneId, active_agents::AgentAction),
 }
 
 impl Workspace {
@@ -1963,6 +1969,15 @@ impl Workspace {
                         self.handle_project_hit(hit, config, window_size, window_id, proxy);
                     },
                     SidebarHit::RefreshUsage => usage::refresh_now(),
+                    SidebarHit::FocusAgent(id) if self.is_peer_agent(id) => {
+                        return WorkspaceInputResult::PeerAgent(id, active_agents::AgentAction::Focus);
+                    },
+                    SidebarHit::StopAgent(id) if self.is_peer_agent(id) => {
+                        return WorkspaceInputResult::PeerAgent(id, active_agents::AgentAction::Stop);
+                    },
+                    SidebarHit::ResumeAgent(id) if self.is_peer_agent(id) => {
+                        return WorkspaceInputResult::PeerAgent(id, active_agents::AgentAction::Resume);
+                    },
                     SidebarHit::FocusAgent(id) => {
                         self.focus_pane(id);
                     },
