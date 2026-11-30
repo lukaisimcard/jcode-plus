@@ -226,6 +226,147 @@ impl Processor {
     }
 }
 
+/// Cross-window tab moves (drag tear-off / merge, tab menu, merge all).
+impl Processor {
+    fn request_redraw_of(&mut self, id: WindowId) {
+        if let Some(win) = self.windows.get_mut(&id) {
+            win.dirty = true;
+            if win.display.window.has_frame {
+                win.display.window.request_redraw();
+            }
+        }
+    }
+
+    /// Drop `id` if its workspace no longer has any tab.
+    fn close_if_empty(&mut self, id: WindowId) {
+        if self.windows.get(&id).is_some_and(|w| w.workspace.tabs.is_empty()) {
+            if let Some(removed) = self.windows.remove(&id) {
+                self.scheduler.unschedule_window(removed.id());
+            }
+        }
+    }
+
+    /// Window whose tab strip contains screen point `(sx, sy)`, with the drop index there.
+    fn tab_strip_at(&self, exclude: WindowId, sx: i32, sy: i32) -> Option<(WindowId, usize)> {
+        // Slack below the strip so a drop slightly under the chips still merges.
+        const SLACK: f32 = 12.0;
+        self.windows.iter().filter(|(id, _)| **id != exclude).find_map(|(id, win)| {
+            let (ix, iy) = win.display.window.inner_position()?;
+            let (lx, ly) = ((sx - ix) as f32, (sy - iy) as f32);
+            let size = &win.display.size_info;
+            let bar_h = crate::workspace::tab_bar::TabBarLayout::height_for_cell(size.cell_height());
+            let inside = lx >= 0.0 && lx < size.width() && ly >= -4.0 && ly < bar_h + SLACK;
+            inside.then(|| (*id, win.workspace.tab_bar.drop_index_at(lx, None)))
+        })
+    }
+
+    fn move_tab(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        from: WindowId,
+        tab_id: crate::workspace::layout::TabId,
+        target: crate::workspace::tab_drag::TabMoveTarget,
+        grab: (f32, f32),
+    ) {
+        use crate::workspace::tab_drag::{TabMoveTarget, screen_cursor};
+        let Some(src) = self.windows.get(&from) else { return };
+        let (sx, sy) = screen_cursor(src.display.window.inner_position(), src.last_cursor_pos());
+        let src_tabs = src.workspace.tabs.len();
+
+        let dest = match target {
+            TabMoveTarget::Cursor => self.tab_strip_at(from, sx, sy),
+            TabMoveTarget::OtherWindow => {
+                self.windows.keys().find(|&&id| id != from).map(|&id| (id, usize::MAX))
+            },
+            TabMoveTarget::NewWindow => None,
+        };
+
+        match dest {
+            Some((dest_id, index)) => {
+                let Some(payload) =
+                    self.windows.get_mut(&from).and_then(|w| w.workspace.take_tab(tab_id))
+                else {
+                    return;
+                };
+                if let Some(dest) = self.windows.get_mut(&dest_id) {
+                    let index = (index != usize::MAX).then_some(index);
+                    for pane in payload.panes.values() {
+                        if let crate::workspace::PaneKind::Terminal(tp) = &pane.kind {
+                            tp.event_proxy.retarget(dest_id);
+                        }
+                    }
+                    dest.workspace.insert_detached_tab(payload, index);
+                    dest.display.window.raise();
+                }
+                self.request_redraw_of(dest_id);
+                self.request_redraw_of(from);
+                self.close_if_empty(from);
+            },
+            None => {
+                // Dragging the only tab already moved its whole window: nothing to tear off.
+                if src_tabs <= 1 || target == TabMoveTarget::OtherWindow {
+                    return;
+                }
+                let Some(payload) =
+                    self.windows.get_mut(&from).and_then(|w| w.workspace.take_tab(tab_id))
+                else {
+                    return;
+                };
+                // Put the new window's breadcrumb (drag handle) under the cursor.
+                let origin = match target {
+                    TabMoveTarget::Cursor => {
+                        Some((sx - grab.0.round() as i32 - 56, sy - grab.1.round() as i32 - 4))
+                    },
+                    _ => None,
+                };
+                self.request_redraw_of(from);
+                for window_context in self.windows.values_mut() {
+                    window_context.display.make_not_current();
+                }
+                let Some(gl_config) = self.gl_config.as_ref() else { return };
+                match WindowContext::from_detached(
+                    gl_config,
+                    event_loop,
+                    self.proxy.clone(),
+                    self.config.clone(),
+                    payload,
+                    origin,
+                ) {
+                    Ok(window_context) => {
+                        let id = window_context.id();
+                        self.windows.insert(id, window_context);
+                    },
+                    Err(err) => error!("Could not create torn-off window: {err:?}"),
+                }
+            },
+        }
+    }
+
+    fn merge_all_windows(&mut self, into: WindowId) {
+        if !self.windows.contains_key(&into) {
+            return;
+        }
+        let others: Vec<WindowId> = self.windows.keys().copied().filter(|&id| id != into).collect();
+        for id in others {
+            let ids: Vec<_> = self.windows[&id].workspace.tabs.iter().map(|t| t.id).collect();
+            for tab_id in ids {
+                let Some(payload) = self.windows.get_mut(&id).and_then(|w| w.workspace.take_tab(tab_id))
+                else {
+                    continue;
+                };
+                if let Some(dest) = self.windows.get_mut(&into) {
+                    dest.workspace.attach_detached_tab(payload, into);
+                }
+            }
+            self.close_if_empty(id);
+        }
+        if let Some(dest) = self.windows.get(&into) {
+            dest.display.window.raise();
+        }
+        self.request_redraw_of(into);
+    }
+}
+
 impl ApplicationHandler<Event> for Processor {
     fn resumed(&mut self, _event_loop: &ActiveEventLoop) {}
 
@@ -400,6 +541,7 @@ impl ApplicationHandler<Event> for Processor {
                         self.proxy.clone(),
                         self.config.clone(),
                         payload,
+                        None,
                     ) {
                         Ok(window_context) => {
                             let id = window_context.id();
@@ -429,6 +571,10 @@ impl ApplicationHandler<Event> for Processor {
                     }
                 }
             },
+            (EventType::MoveTab { from, tab_id, target, grab }, _) => {
+                self.move_tab(event_loop, from, tab_id, target, grab);
+            },
+            (EventType::MergeAllWindows { into }, _) => self.merge_all_windows(into),
             // Shutdown all windows.
             #[cfg(unix)]
             (EventType::Shutdown, _) => event_loop.exit(),
@@ -604,6 +750,17 @@ pub enum EventType {
     AttachToOtherWindow {
         from: WindowId,
         payload: SharedDetachPayload,
+    },
+    /// Move a whole tab out of window `from` (drag tear-off / merge, tab menu).
+    MoveTab {
+        from: WindowId,
+        tab_id: crate::workspace::layout::TabId,
+        target: crate::workspace::tab_drag::TabMoveTarget,
+        grab: (f32, f32),
+    },
+    /// Merge every other window's tabs into `into`.
+    MergeAllWindows {
+        into: WindowId,
     },
     #[cfg(unix)]
     IpcConfig(IpcConfig),
@@ -2017,6 +2174,8 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
                 | EventType::CreateWindow(_)
                 | EventType::DetachWorkspace(_)
                 | EventType::AttachToOtherWindow { .. }
+                | EventType::MoveTab { .. }
+                | EventType::MergeAllWindows { .. }
                 | EventType::Frame => (),
             },
             WinitEvent::WindowEvent { event, .. } => {

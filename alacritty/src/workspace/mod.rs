@@ -44,6 +44,7 @@ pub mod sidebar;
 pub mod sidebar_geom;
 pub mod status_bar;
 pub mod tab_bar;
+pub mod tab_drag;
 pub mod theme;
 pub mod threads;
 
@@ -333,6 +334,8 @@ pub struct Workspace {
     pub projects: projects::ProjectsState,
     /// Sidebar drag-resize / collapse animation state.
     pub sidebar_ui: sidebar_geom::SidebarUi,
+    /// Tab strip drag (reorder / tear-off / merge) and right-click tab menu.
+    pub tab_drag: tab_drag::TabDragState,
 }
 
 impl Workspace {
@@ -391,6 +394,7 @@ impl Workspace {
             model_picker: Default::default(),
             projects: Default::default(),
             sidebar_ui: Default::default(),
+            tab_drag: Default::default(),
         }
     }
 
@@ -427,6 +431,7 @@ impl Workspace {
             model_picker: Default::default(),
             projects: Default::default(),
             sidebar_ui: Default::default(),
+            tab_drag: Default::default(),
         }
     }
 
@@ -467,12 +472,18 @@ impl Workspace {
         })
     }
 
-    pub fn attach_detached_tab(&mut self, mut payload: DetachPayload, target_window: WindowId) {
+    pub fn attach_detached_tab(&mut self, payload: DetachPayload, target_window: WindowId) {
         for pane in payload.panes.values() {
             if let PaneKind::Terminal(tp) = &pane.kind {
                 tp.event_proxy.retarget(target_window);
             }
         }
+        self.insert_detached_tab(payload, None);
+    }
+
+    /// Insert a transferred tab at `index` (manual order) or append + re-sort, and focus it.
+    /// Panes must already be retargeted to this window.
+    pub fn insert_detached_tab(&mut self, mut payload: DetachPayload, index: Option<usize>) {
         let order = self.next_order;
         self.next_order += 1;
         let tab = Tab {
@@ -1326,6 +1337,7 @@ impl Workspace {
         }
 
         self.build_model_popup(window_size, &pal, &mut overlay);
+        self.build_tab_drag_overlay(win_w, win_h, cw, ch, &pal, &mut overlay);
         overlay
     }
 
@@ -1375,6 +1387,11 @@ pub enum WorkspaceInputResult {
     Detach(DetachPayload),
     AttachWindow,
     CloseWindow,
+    /// Move a whole tab to another / a new window (executed by the event `Processor`).
+    /// `grab` is the cursor offset inside the dragged chip, used to place a new window.
+    MoveTab { tab_id: TabId, target: tab_drag::TabMoveTarget, grab: (f32, f32) },
+    /// Pull every tab of every other jcode+ window into this one.
+    MergeAllWindows,
 }
 
 impl Workspace {
@@ -1397,6 +1414,9 @@ impl Workspace {
             return WorkspaceInputResult::Ignored;
         }
         let mods = modifiers.state();
+        if let Some(res) = self.tab_menu_key(&key.logical_key) {
+            return res;
+        }
         if self.projects_handle_key(key, config, window_size, window_id, proxy) {
             return WorkspaceInputResult::Consumed;
         }
@@ -1632,6 +1652,22 @@ impl Workspace {
             self.dragging_divider = None;
             return WorkspaceInputResult::Consumed;
         }
+        if state == ElementState::Released && button == MouseButton::Left {
+            if let Some(res) = self.tab_drag_release() {
+                return res;
+            }
+        }
+        if state == ElementState::Pressed {
+            if let Some(res) = self.tab_menu_click(px, py) {
+                return res;
+            }
+        }
+        if state == ElementState::Pressed && button == MouseButton::Right && self.tab_bar_visible() {
+            if let Some(TabBarHit::SelectTab(i) | TabBarHit::CloseTab(i)) = self.tab_bar.hit_test(px, py) {
+                self.open_tab_menu(i);
+                return WorkspaceInputResult::Consumed;
+            }
+        }
         if state != ElementState::Pressed || button != MouseButton::Left {
             return WorkspaceInputResult::Ignored;
         }
@@ -1649,7 +1685,10 @@ impl Workspace {
                     TabBarHit::ToggleSidebar => {
                         self.profile.show_sidebar = !self.profile.show_sidebar;
                     },
-                    TabBarHit::SelectTab(i) => self.select_tab(i),
+                    TabBarHit::SelectTab(i) => {
+                        self.select_tab(i);
+                        self.begin_tab_drag(i, px, py);
+                    },
                     TabBarHit::CloseTab(i) => {
                         if self.close_tab(i) {
                             return WorkspaceInputResult::CloseWindow;
@@ -1843,6 +1882,12 @@ impl Workspace {
         }
         if let Some(redraw) = self.sidebar_motion(px, py, window_size) {
             return redraw;
+        }
+        if self.tab_drag.drag.is_some() {
+            return self.tab_drag_motion(px, py, window_size.width(), window_size.height()).unwrap_or(false);
+        }
+        if self.tab_menu_open() {
+            return self.tab_menu_hover(px, py);
         }
         if let Some(anchor) = self.dragging_divider {
             let bounds = self.content_bounds(window_size);

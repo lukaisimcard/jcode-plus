@@ -69,6 +69,10 @@ pub struct WindowContext {
 }
 
 impl WindowContext {
+    /// Last cursor position in this window's client area (physical pixels).
+    pub fn last_cursor_pos(&self) -> (f32, f32) {
+        self.last_cursor_pos
+    }
     /// Create initial window context that does bootstrapping the graphics API we're going to use.
     pub fn initial(
         event_loop: &ActiveEventLoop,
@@ -165,12 +169,16 @@ impl WindowContext {
     }
 
     /// Create a brand-new standalone OS window hosting a detached live tab/pane.
+    ///
+    /// `client_origin` places the top-left of the client area at that physical screen point
+    /// (tear-off under the cursor); `None` lets the OS choose.
     pub fn from_detached(
         gl_config: &GlutinConfig,
         event_loop: &ActiveEventLoop,
         proxy: EventLoopProxy<Event>,
         config: Rc<UiConfig>,
         payload: DetachPayload,
+        client_origin: Option<(i32, i32)>,
     ) -> Result<Self, Box<dyn Error>> {
         let gl_display = gl_config.display();
         let mut identity = config.window.identity.clone();
@@ -185,6 +193,15 @@ impl WindowContext {
             #[cfg(all(feature = "x11", not(any(target_os = "macos", windows))))]
             gl_config.x11_visual(),
         )?;
+
+        // Place the client area at the requested screen point (still hidden at this point).
+        if let Some((cx, cy)) = client_origin {
+            let (dx, dy) = match (window.outer_position(), window.inner_position()) {
+                (Some((ox, oy)), Some((ix, iy))) => (ix - ox, iy - oy),
+                _ => (0, 0),
+            };
+            window.set_outer_position(cx - dx, cy - dy);
+        }
 
         let raw_window_handle = window.raw_window_handle();
         let gl_context =
@@ -508,7 +525,44 @@ impl WindowContext {
                 ));
                 true
             },
+            WorkspaceInputResult::MoveTab { tab_id, target, grab } => {
+                let _ = event_proxy.send_event(Event::new(
+                    EventType::MoveTab { from: self.id(), tab_id, target, grab },
+                    None,
+                ));
+                self.dirty = true;
+                true
+            },
+            WorkspaceInputResult::MergeAllWindows => {
+                let _ = event_proxy
+                    .send_event(Event::new(EventType::MergeAllWindows { into: self.id() }, None));
+                self.dirty = true;
+                true
+            },
         }
+    }
+
+    /// While the single tab of this window is dragged, move the OS window with the cursor.
+    fn follow_window_drag(&self) {
+        let Some((gx, gy)) = self.workspace.window_drag_grab() else { return };
+        let inner = self.display.window.inner_position();
+        let outer = self.display.window.outer_position();
+        let (sx, sy) = crate::workspace::tab_drag::screen_cursor(inner, self.last_cursor_pos);
+        let (dx, dy) = match (outer, inner) {
+            (Some((ox, oy)), Some((ix, iy))) => (ix - ox, iy - oy),
+            _ => (0, 0),
+        };
+        let chip = self
+            .workspace
+            .tab_drag
+            .drag
+            .as_ref()
+            .and_then(|d| self.workspace.tab_index(d.tab_id))
+            .and_then(|i| self.workspace.tab_bar.chip_rect(i))
+            .map_or((0.0, 0.0), |r| (r.x, r.y));
+        let cx = sx - (chip.0 + gx).round() as i32;
+        let cy = sy - (chip.1 + gy).round() as i32;
+        self.display.window.set_outer_position(cx - dx, cy - dy);
     }
 
     fn active_pane_viewport(&self) -> (SizeInfo, (f64, f64)) {
@@ -566,6 +620,7 @@ impl WindowContext {
                         &self.display.size_info,
                     ) {
                         self.dirty = true;
+                        self.follow_window_drag();
                     } else {
                         if self.workspace.take_hover_dirty() {
                             self.dirty = true;

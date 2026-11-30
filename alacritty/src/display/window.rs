@@ -528,6 +528,29 @@ impl Window {
     }
 }
 
+/// Screen-space geometry helpers used by tab drag / tear-off.
+impl Window {
+    /// Top-left of the client area in physical screen pixels.
+    pub fn inner_position(&self) -> Option<(i32, i32)> {
+        self.window.inner_position().ok().map(|p| (p.x, p.y))
+    }
+
+    /// Top-left of the outer frame in physical screen pixels.
+    pub fn outer_position(&self) -> Option<(i32, i32)> {
+        self.window.outer_position().ok().map(|p| (p.x, p.y))
+    }
+
+    /// Move the window so its outer frame starts at `(x, y)` physical screen pixels.
+    pub fn set_outer_position(&self, x: i32, y: i32) {
+        self.window.set_outer_position(PhysicalPosition::new(x, y));
+    }
+
+    /// Bring the window to the front and give it keyboard focus.
+    pub fn raise(&self) {
+        self.window.focus_window();
+    }
+}
+
 bitflags! {
     /// IME inhibition sources.
     #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Hash)]

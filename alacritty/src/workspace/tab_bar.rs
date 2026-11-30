@@ -87,6 +87,9 @@ pub struct TabBarLayout {
     right_slot: Option<PaneRect>,
     last_window_w: f32,
     last_cell_h: f32,
+    /// Draggable tab rects `(tab index, rect)` from the last build, in tab order. With a
+    /// single tab the breadcrumb acts as the drag handle for tab 0.
+    chip_rects: Vec<(usize, PaneRect)>,
 }
 
 /// Gap between the right window edge and the reserved slot.
@@ -99,6 +102,20 @@ impl TabBarLayout {
 
     pub fn hit_test(&self, px: f32, py: f32) -> Option<TabBarHit> {
         self.zones.iter().find(|z| z.rect.contains(px, py)).map(|z| z.hit)
+    }
+
+    /// Rect of the chip for tab `idx` from the last build.
+    pub fn chip_rect(&self, idx: usize) -> Option<PaneRect> {
+        self.chip_rects.iter().find(|(i, _)| *i == idx).map(|(_, r)| *r)
+    }
+
+    /// Insertion index for a tab dropped at window x `px`, ignoring tab `skip`.
+    pub fn drop_index_at(&self, px: f32, skip: Option<usize>) -> usize {
+        self.chip_rects
+            .iter()
+            .filter(|(i, _)| Some(*i) != skip)
+            .filter(|(_, r)| r.x + r.width * 0.5 < px)
+            .count()
     }
 
     /// Reserve `width` px at the far right of the bar (e.g. for the model picker pill).
@@ -137,6 +154,7 @@ impl TabBarLayout {
         text: &mut Vec<OverlayTextLine>,
     ) {
         self.zones.clear();
+        self.chip_rects.clear();
         let (win_w, cw, ch) = (p.window_width, p.cell_w.max(1.0), p.cell_h);
         self.last_window_w = win_w;
         self.last_cell_h = ch;
@@ -232,6 +250,7 @@ impl TabBarLayout {
 
         // Breadcrumb: `project / thread`.
         let mut cur_x = (toggle.x + toggle.width + 8.0).round();
+        let crumb_x = cur_x;
         let active_title = p.chips.iter().find(|c| c.active).map(|c| c.title).unwrap_or("jcode");
         let avail_chars = ((right_x - cur_x - 12.0) / cw).floor().max(0.0) as usize;
         if avail_chars >= 4 {
@@ -276,6 +295,12 @@ impl TabBarLayout {
 
         // Workspace chips: only when more than one workspace exists.
         if p.chips.len() < 2 {
+            // Single tab: the breadcrumb is the drag handle (drag the window / merge it).
+            if p.chips.len() == 1 && cur_x > crumb_x {
+                let r = PaneRect::new(crumb_x - 4.0, pill_y, cur_x - crumb_x - 8.0, pill_h);
+                self.chip_rects.push((p.chips[0].index, r));
+                self.zones.push(HitZone { rect: r, hit: TabBarHit::SelectTab(p.chips[0].index) });
+            }
             return;
         }
         let max_x = right_x - 8.0;
@@ -330,6 +355,7 @@ impl TabBarLayout {
                     bg: fill,
                 });
             }
+            self.chip_rects.push((chip.index, r));
             self.zones.push(HitZone { rect: close, hit: TabBarHit::CloseTab(chip.index) });
             self.zones.push(HitZone {
                 rect: PaneRect::new(r.x, r.y, (close.x - r.x).max(1.0), r.height),
@@ -388,6 +414,9 @@ mod tests {
         bar.build(&params(&chips), &pal, &mut rects, &mut text);
         assert!(bar.zones.iter().any(|z| z.hit == TabBarHit::SelectTab(1)));
         bar.build(&params(&chips[..1]), &pal, &mut rects, &mut text);
-        assert!(!bar.zones.iter().any(|z| matches!(z.hit, TabBarHit::SelectTab(_))));
+        assert!(!bar.zones.iter().any(|z| matches!(z.hit, TabBarHit::SelectTab(i) if i > 0)));
+        // Single tab: only the breadcrumb drag handle for tab 0 remains.
+        assert_eq!(bar.chip_rects.len(), 1);
+        assert!(!bar.zones.iter().any(|z| matches!(z.hit, TabBarHit::CloseTab(_))));
     }
 }
