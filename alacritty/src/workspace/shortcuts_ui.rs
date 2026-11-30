@@ -558,6 +558,14 @@ impl Workspace {
                 let ev = crate::event::EventType::WorkspaceToast(Some(msg));
                 let _ = proxy.send_event(Event::new(ev, window_id));
             },
+            Action::Dictate => {
+                // The floating dictation pill shows state; toast only refusals and failures.
+                let msg = self.toggle_dictation();
+                if !self.dictation.is_active() {
+                    let ev = crate::event::EventType::WorkspaceToast(Some(msg));
+                    let _ = proxy.send_event(Event::new(ev, window_id));
+                }
+            },
             Action::CheatSheet => {
                 if self.is_stock_single_terminal() {
                     return None;

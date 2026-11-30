@@ -22,6 +22,7 @@ pub enum StatusBarHit {
     SaveStudio,
     OpenSettings,
     OpenTokens,
+    Dictate,
 }
 
 /// Per-frame inputs for [`StatusBarLayout::build`].
@@ -47,6 +48,8 @@ pub struct StatusBarParams<'a> {
     /// Mouse capture state of terminal panes: `Some(true)` = app gets the mouse, `Some(false)`
     /// = jcode+ keeps it for native selection. Click toggles. None hides the pill.
     pub mouse_capture: Option<bool>,
+    /// Voice prompting: `Some(active)` shows the mic button (click toggles), None hides it.
+    pub dictating: Option<bool>,
 }
 
 #[derive(Clone, Debug)]
@@ -125,10 +128,16 @@ impl StatusBarLayout {
             _ => String::new(),
         };
         let mouse_fg = pal.warning;
-        let buttons: [(&str, StatusBarHit, Rgb); 4] = [
+        let (mic_label, mic_fg) = match p.dictating {
+            Some(true) => ("\u{25cf} Stop dictation".to_string(), pal.danger),
+            Some(false) => ("\u{1f3a4} Dictate".to_string(), pal.text_muted),
+            None => (String::new(), pal.text_muted),
+        };
+        let buttons: [(&str, StatusBarHit, Rgb); 5] = [
             (&save_label, StatusBarHit::SaveStudio, save_fg),
             (&settings_label, StatusBarHit::OpenSettings, pal.text_muted),
             (&theme_label, StatusBarHit::CycleTheme, pal.text_muted),
+            (&mic_label, StatusBarHit::Dictate, mic_fg),
             (&mouse_label, StatusBarHit::ToggleAltWheel, mouse_fg),
         ];
         for (label, hit, fg) in buttons {
@@ -278,6 +287,7 @@ mod tests {
             theme_name: Some("Aero Glass"),
             context: Some(("ctx 98.3k/400k 25%", Some(0.25))),
             mouse_capture: Some(true),
+            dictating: None,
         };
         bar.build(&params, &pal, &mut rects, &mut text);
         assert!(text.iter().any(|t| t.text == "F:\\jcode+"));
@@ -326,6 +336,7 @@ mod tests {
             theme_name: None,
             context: None,
             mouse_capture: Some(false),
+            dictating: Some(false),
         };
         bar.build(&params, &pal, &mut rects, &mut text);
         assert!(text.iter().any(|t| t.text == "Mouse: select"));

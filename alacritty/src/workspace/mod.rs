@@ -38,6 +38,7 @@ pub mod agent_notify;
 pub mod code_blocks;
 pub mod code_picker;
 pub mod copy_media;
+pub mod dictation;
 pub mod dropdown;
 pub mod effort_picker;
 pub mod ext_views;
@@ -389,6 +390,8 @@ pub struct Workspace {
     pub stopq: stop_queue::StopqUi,
     /// Finished-turn tracker (notifications, Ctrl+Alt+J jump target).
     pub agent_notify: agent_notify::AgentNotify,
+    /// Voice prompting session (Ctrl+Alt+D).
+    pub dictation: dictation::Dictation,
     /// Resolved shortcut map (rebuilt only when `profile.keybinds` changes).
     pub keymap: keybinds::Keymap,
     /// Keyboard Shortcuts view + cheat sheet state.
@@ -467,6 +470,7 @@ impl Workspace {
             drop_hover: false,
             stopq: Default::default(),
             agent_notify: Default::default(),
+            dictation: Default::default(),
             keymap: Default::default(),
             shortcuts: Default::default(),
             save_ui: Default::default(),
@@ -518,6 +522,7 @@ impl Workspace {
             drop_hover: false,
             stopq: Default::default(),
             agent_notify: Default::default(),
+            dictation: Default::default(),
             keymap: Default::default(),
             shortcuts: Default::default(),
             save_ui: Default::default(),
@@ -1144,6 +1149,7 @@ impl Workspace {
         self.sync_thread_titles();
         self.stopq_poll();
         self.ext_poll();
+        self.dictation_poll();
         icons::set_style(self.profile.icons);
         if self.is_stock_single_terminal() {
             return WorkspaceRenderOverlay::default();
@@ -1511,6 +1517,7 @@ impl Workspace {
                 theme_name: Some(self.profile.theme_label()),
                 context: context.as_ref().map(|(l, f)| (l.as_str(), *f)),
                 mouse_capture: self.active_terminal_pane().map(|_| !self.alt_scroll_locked),
+                dictating: self.active_terminal_pane().map(|_| self.dictation.is_active()),
             };
             self.status_bar.build(
                 &params,
@@ -1523,6 +1530,7 @@ impl Workspace {
         self.build_model_popup(window_size, &pal, &mut overlay);
         self.build_code_badges(window_size, &pal, &mut overlay);
         self.build_code_picker(window_size, &pal, &mut overlay);
+        self.build_dictation_pill(window_size, &pal, &mut overlay);
         self.build_stopq_overlay(window_size, &pal, &mut overlay);
         self.build_tab_drag_overlay(win_w, win_h, cw, ch, &pal, &mut overlay);
         self.build_cheat_sheet(win_w, win_h, cw, ch, &pal, &mut overlay);
@@ -1959,6 +1967,11 @@ impl Workspace {
                     },
                     StatusBarHit::OpenTokens => {
                         self.open_ext_view(InfoKind::Tokens);
+                        return WorkspaceInputResult::Consumed;
+                    },
+                    StatusBarHit::Dictate => {
+                        // The floating pill reports the state, so the toast text is dropped.
+                        let _ = self.toggle_dictation();
                         return WorkspaceInputResult::Consumed;
                     },
                 };
