@@ -1050,6 +1050,7 @@ impl<'a, N: Notify + 'a, T: EventListener> input::ActionContext<T> for ActionCon
 
         // Treat motion over message bar like motion over the last line.
         point.line = min(point.line, self.terminal.bottommost_line());
+        let point = clamp_to_grid(self.terminal, point);
 
         // Update selection.
         selection.update(point, side);
@@ -1065,6 +1066,7 @@ impl<'a, N: Notify + 'a, T: EventListener> input::ActionContext<T> for ActionCon
     }
 
     fn start_selection(&mut self, ty: SelectionType, point: Point, side: Side) {
+        let point = clamp_to_grid(self.terminal, point);
         self.terminal.selection = Some(Selection::new(ty, point, side));
         *self.dirty = true;
 
@@ -1568,6 +1570,7 @@ impl<'a, N: Notify + 'a, T: EventListener> input::ActionContext<T> for ActionCon
         let display_offset = self.terminal().grid().display_offset();
         let point = self.mouse().point(&self.size_info(), display_offset);
 
+        let point = clamp_to_grid(self.terminal(), point);
         let cell_side = self.mouse().cell_side;
 
         let selection = match &mut self.terminal_mut().selection {
@@ -1590,7 +1593,8 @@ impl<'a, N: Notify + 'a, T: EventListener> input::ActionContext<T> for ActionCon
         let grid = terminal.grid();
 
         // Find the next semantic word boundary to the right.
-        let mut end = terminal.semantic_search_right(point);
+        let mut end = terminal.semantic_search_right(clamp_to_grid(terminal, point));
+        let point = clamp_to_grid(terminal, point);
 
         // Get point at which skipping over semantic characters has led us back to the
         // original character.
@@ -2094,6 +2098,18 @@ impl Mouse {
 
         term::viewport_to_point(display_offset, Point::new(line, col))
     }
+}
+
+/// Clamp a point into `term`'s grid (including scrollback).
+///
+/// Mouse points are derived from the pane/window size info, which can briefly disagree with the
+/// terminal grid (resize in flight, split, chrome hover). Indexing the grid with such a point
+/// panics, so mouse-derived points must go through this before touching grid cells.
+pub fn clamp_to_grid<T>(term: &Term<T>, mut point: Point) -> Point {
+    let grid = term.grid();
+    point.line = point.line.clamp(grid.topmost_line(), grid.bottommost_line());
+    point.column = Column(point.column.0.min(grid.columns().saturating_sub(1)));
+    point
 }
 
 #[derive(Debug, Eq, PartialEq)]

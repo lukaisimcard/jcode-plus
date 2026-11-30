@@ -1114,7 +1114,12 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
     fn cursor_state(&mut self) -> CursorIcon {
         let display_offset = self.ctx.terminal().grid().display_offset();
         let point = self.ctx.mouse().point(&self.ctx.size_info(), display_offset);
-        let hyperlink = self.ctx.terminal().grid()[point].hyperlink();
+        // The mouse point is computed from the window/pane size info, which can briefly disagree
+        // with this terminal's grid (pane resize, split, chrome hover). Never index out of bounds.
+        let hyperlink = {
+            let point = crate::event::clamp_to_grid(self.ctx.terminal(), point);
+            self.ctx.terminal().grid()[point].hyperlink()
+        };
 
         // Function to check if mouse is on top of a hint.
         let hint_highlighted = |hint: &HintMatch| hint.should_highlight(point, hyperlink.as_ref());
