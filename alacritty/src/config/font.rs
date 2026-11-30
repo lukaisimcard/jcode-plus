@@ -50,6 +50,11 @@ impl Font {
         Font { size: Size(size), ..self }
     }
 
+    /// Get a font clone with another normal family (theme font suggestion).
+    pub fn with_family(self, family: &str) -> Font {
+        Font { normal: FontDescription { family: family.to_string(), style: self.normal.style.clone() }, ..self }
+    }
+
     #[inline]
     pub fn size(&self) -> FontSize {
         self.size.0

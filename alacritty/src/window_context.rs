@@ -453,6 +453,11 @@ impl WindowContext {
 
         // Deliver finished folder-picker results (woken via Wakeup from the picker thread).
         self.workspace.poll_projects(&self.config, &self.display.size_info);
+        // Theme store changes (focus re-scan) and theme file dialogs.
+        if self.workspace.poll_themes() {
+            self.sync_studio_profile();
+            self.dirty = true;
+        }
         // Sidebar collapse/expand animation: keep frames coming (vsync-paced via the Frame
         // timer) only while it runs.
         if self.workspace.sidebar_tick() {
@@ -718,6 +723,19 @@ impl WindowContext {
                     }
                     passthrough.push(ev);
                 },
+                // Hot-reload edited theme files (background scan, wakes this window).
+                WinitEvent::WindowEvent { event: WindowEvent::Focused(true), .. } => {
+                    self.workspace.themes_on_focus(win_id, event_proxy);
+                    passthrough.push(ev);
+                },
+                WinitEvent::WindowEvent { event: WindowEvent::DroppedFile(path), .. }
+                    if crate::workspace::theme_editor::is_theme_path(path) =>
+                {
+                    if self.workspace.themes_drop_file(path) {
+                        self.sync_studio_profile();
+                        self.dirty = true;
+                    }
+                },
                 WinitEvent::WindowEvent { event: WindowEvent::CursorMoved { position, .. }, .. } => {
                     self.last_cursor_pos = (position.x as f32, position.y as f32);
                     // A lost button release must not leave a drag (or a window chasing the
@@ -736,6 +754,8 @@ impl WindowContext {
                     ) {
                         self.dirty = true;
                         drag_moved = true;
+                        // Picker / slider drags in Theme Studio preview live.
+                        self.sync_studio_profile();
                     } else {
                         if self.workspace.take_hover_dirty() {
                             self.dirty = true;

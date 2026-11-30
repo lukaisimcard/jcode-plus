@@ -493,7 +493,7 @@ impl Default for StudioStyle {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StudioPalette {
     pub window_bg: Rgb,
     pub sidebar_bg: Rgb,
@@ -624,6 +624,14 @@ pub struct StudioProfile {
     pub keybinds: crate::workspace::keybinds::Overrides,
     /// Reopen the saved workspace (windows, tabs, splits, jcode threads) on launch.
     pub restore_workspace: bool,
+    // --- Custom themes (workspace::theme_custom) ---
+    /// Active user theme by name (`None` = the built-in `theme`). `theme` keeps the user
+    /// theme's built-in root, so older builds still load a sensible preset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub theme_name: Option<String>,
+    /// Resolved user theme (not saved; compares by name + revision).
+    #[serde(skip)]
+    pub custom: crate::workspace::theme_custom::ActiveTheme,
 }
 
 impl Default for StudioProfile {
@@ -648,6 +656,8 @@ impl Default for StudioProfile {
             icons: crate::workspace::icons::IconStyle::Symbols,
             keybinds: Default::default(),
             restore_workspace: true,
+            theme_name: None,
+            custom: Default::default(),
         }
     }
 }
@@ -688,7 +698,9 @@ impl StudioProfile {
         let Ok(raw) = fs::read_to_string(&path) else {
             return Self::default();
         };
-        toml::from_str::<Self>(&raw).unwrap_or_default()
+        let mut profile = toml::from_str::<Self>(&raw).unwrap_or_default();
+        crate::workspace::theme_custom::attach(&mut profile);
+        profile
     }
 
     pub fn save(&self) -> Result<PathBuf, String> {
@@ -702,7 +714,10 @@ impl StudioProfile {
     }
 
     pub fn palette(&self) -> StudioPalette {
-        let mut p = self.theme.palette();
+        let mut p = match self.custom_def() {
+            Some(def) => def.palette,
+            None => self.theme.palette(),
+        };
         if let Some(accent) = self.accent.rgb() {
             p.accent = accent;
             p.border_focus = accent;
@@ -710,20 +725,39 @@ impl StudioProfile {
         p
     }
 
+    /// Active user theme, if the profile names one that is loaded.
+    pub fn custom_def(&self) -> Option<&crate::workspace::theme_custom::ThemeDef> {
+        self.custom.def().filter(|_| self.theme_name.is_some())
+    }
+
+    /// Display name of the active theme (built-in or user).
+    pub fn theme_label(&self) -> &str {
+        match (self.custom_def(), &self.theme_name) {
+            (Some(def), _) => &def.name,
+            (None, Some(name)) => name,
+            (None, None) => self.theme.name(),
+        }
+    }
+
+    /// Switch to a built-in preset (drops any user theme).
+    pub fn set_builtin_theme(&mut self, id: StudioThemeId) {
+        self.theme = id;
+        self.theme_name = None;
+        self.custom = Default::default();
+    }
+
+    /// Switch to a user theme.
+    pub fn set_custom_theme(&mut self, def: std::sync::Arc<crate::workspace::theme_custom::ThemeDef>) {
+        self.theme = def.root;
+        self.theme_name = Some(def.name.clone());
+        self.custom = crate::workspace::theme_custom::ActiveTheme(Some(def));
+    }
+
     pub fn apply_to_ui_config(&self, config: &mut UiConfig) {
         let pal = self.palette();
-        config.colors.primary.background = pal.pane_bg;
-        config.colors.primary.foreground = pal.text_primary;
-        config.colors.normal.black = pal.pane_bg;
-        config.colors.normal.white = pal.text_primary;
-        config.colors.normal.blue = pal.accent;
-        config.colors.normal.cyan = pal.accent_alt;
-        config.colors.normal.green = pal.success;
-        config.colors.normal.yellow = pal.warning;
-        config.colors.normal.red = pal.danger;
         config.window.opacity = Percentage::new(self.effective_opacity());
         config.window.blur = pal.style.window_blur;
-        Self::apply_style_colors(&pal, config);
+        Self::apply_style_colors(&pal, self.custom_def(), config);
         config.font = config.font.clone().with_size(crossfont::Size::new(self.terminal_pt()));
     }
 
@@ -735,54 +769,19 @@ impl StudioProfile {
         if style.glossy && user >= 0.999 { style.window_opacity } else { user }
     }
 
-    /// Theme-owned terminal colors (cursor, selection, bright ANSI, magenta) from the style.
-    /// Values still holding another theme's override are reset to stock first, so switching
-    /// back to a flat theme restores the user's colors.
-    fn apply_style_colors(pal: &StudioPalette, config: &mut UiConfig) {
-        use crate::config::color::{BrightColors, InvertedCellColors, NormalColors};
-        use crate::display::color::CellRgb;
-
-        let inverted = |(fg, bg): (Rgb, Rgb)| InvertedCellColors {
-            foreground: CellRgb::Rgb(fg),
-            background: CellRgb::Rgb(bg),
-        };
-        let bright = |c: [Rgb; 8]| BrightColors {
-            black: c[0],
-            red: c[1],
-            green: c[2],
-            yellow: c[3],
-            blue: c[4],
-            magenta: c[5],
-            cyan: c[6],
-            white: c[7],
-        };
-        for other in StudioThemeId::ALL.map(|t| t.palette().style) {
-            if other.cursor.map(inverted) == Some(config.colors.cursor) {
-                config.colors.cursor = InvertedCellColors::default();
-            }
-            if other.selection.map(inverted) == Some(config.colors.selection) {
-                config.colors.selection = InvertedCellColors::default();
-            }
-            if other.bright.map(bright).as_ref() == Some(&config.colors.bright) {
-                config.colors.bright = BrightColors::default();
-            }
-            if other.magenta == Some(config.colors.normal.magenta) {
-                config.colors.normal.magenta = NormalColors::default().magenta;
-            }
-        }
-        let st = &pal.style;
-        if let Some(c) = st.cursor {
-            config.colors.cursor = inverted(c);
-        }
-        if let Some(c) = st.selection {
-            config.colors.selection = inverted(c);
-        }
-        if let Some(c) = st.bright {
-            config.colors.bright = bright(c);
-        }
-        if let Some(c) = st.magenta {
-            config.colors.normal.magenta = c;
-        }
+    /// Terminal colors (primary, 16 ANSI, cursor, selection, search) from the palette and the
+    /// theme's terminal table. Slots a theme leaves on `auto` drop back to stock only when
+    /// they still hold a theme's value, so switching back to a flat theme restores the
+    /// user's colors.
+    fn apply_style_colors(
+        pal: &StudioPalette,
+        custom: Option<&crate::workspace::theme_custom::ThemeDef>,
+        config: &mut UiConfig,
+    ) {
+        use crate::workspace::theme_custom as tc;
+        let term = custom.map_or_else(|| tc::TermColors::from_style(&pal.style), |d| d.term);
+        tc::apply_terminal(pal, &term, config);
+        tc::apply_font(custom.and_then(|d| d.font_family.as_deref()), config);
     }
 }
 

@@ -27,6 +27,8 @@ pub enum InfoKind {
     Skills,
     /// MCP servers + plugin bundles (rows built by `ext_views`).
     Plugins,
+    /// Theme Studio: gallery + editor (drawn and driven by `theme_editor`, no table rows).
+    Themes,
 }
 
 impl InfoKind {
@@ -41,6 +43,7 @@ impl InfoKind {
             Self::Tokens => "Tokens",
             Self::Skills => "Skills",
             Self::Plugins => "Plugins",
+            Self::Themes => "Theme Studio",
         }
     }
 
@@ -53,7 +56,7 @@ impl InfoKind {
             Self::Diagnostics => Self::Tokens,
             Self::Tokens => Self::Skills,
             Self::Skills => Self::Plugins,
-            Self::Plugins | Self::Shortcuts => Self::Sessions,
+            Self::Plugins | Self::Shortcuts | Self::Themes => Self::Sessions,
         }
     }
 }
@@ -200,7 +203,7 @@ impl InfoPane {
                 self.sort_col = 0;
                 self.sort_order = SortOrder::Asc;
             },
-            InfoKind::Shortcuts => {
+            InfoKind::Shortcuts | InfoKind::Themes => {
                 self.columns = Vec::new();
                 self.col_widths = Vec::new();
             },
@@ -342,7 +345,8 @@ impl InfoPane {
             InfoKind::Customize => {
                 let p = &ctx.profile;
                 let items = [
-                    ("Theme Preset", p.theme.name().to_string(), "Cycle T3 Code / Onyx Black / T3 Obsidian / Midnight / Emerald / Ember / Daylight", "custom:theme"),
+                    ("Theme Preset", p.theme_label().to_string(), "Cycle T3 Code / Onyx Black / T3 Obsidian / Midnight / Emerald / Ember / Daylight", "custom:theme"),
+                    ("Theme Studio", format!("{} themes", crate::workspace::theme_custom::entries().len()), "Browse, create, edit, import and share custom themes", "custom:theme_studio"),
                     ("Accent Color", p.accent.label().to_string(), "Cycle accent highlight (Theme / Indigo / Cyan / Mint / Amber / Rose / Violet / Pink)", "custom:accent"),
                     ("Terminal Zoom (+)", format!("{:.2} pt", p.terminal_pt()), "Ctrl +/- / Ctrl+0 to reset. Zooms terminal panes only, not the UI", "custom:font_up"),
                     ("Terminal Zoom (-)", format!("{:.2} pt", p.terminal_pt()), "Ctrl +/- / Ctrl+0 to reset. Ctrl+wheel over a pane also zooms", "custom:font_down"),
@@ -373,7 +377,7 @@ impl InfoPane {
             InfoKind::Diagnostics => {
                 let items = [
                     ("Application", "jcode+ Studio".to_string(), "Standalone GPU workspace (Kitty graphics + OSC 9/99)".to_string()),
-                    ("Active Theme", ctx.profile.theme.name().to_string(), format!("Accent: {} | Terminal: {:.1}pt | UI: {:.0}%", ctx.profile.accent.label(), ctx.profile.terminal_pt(), ctx.profile.ui_scale() * 100.0)),
+                    ("Active Theme", ctx.profile.theme_label().to_string(), format!("Accent: {} | Terminal: {:.1}pt | UI: {:.0}%", ctx.profile.accent.label(), ctx.profile.terminal_pt(), ctx.profile.ui_scale() * 100.0)),
                     ("Workspaces Open", ctx.open_tabs.to_string(), "Ctrl+Shift+T new, Ctrl+Shift+D detach".to_string()),
                     ("Panes Open", ctx.open_panes.to_string(), "Ctrl+Shift+\\ or - to split".to_string()),
                     (
@@ -391,7 +395,7 @@ impl InfoPane {
                     });
                 }
             },
-            InfoKind::Shortcuts | InfoKind::Tokens | InfoKind::Skills | InfoKind::Plugins => {},
+            InfoKind::Shortcuts | InfoKind::Tokens | InfoKind::Skills | InfoKind::Plugins | InfoKind::Themes => {},
         }
         self.apply_sort();
     }
@@ -664,7 +668,7 @@ impl InfoPane {
             },
             (InfoKind::Sessions, 0) => Icon::Thread,
             (InfoKind::Customize, 0) => match row.payload.as_deref()? {
-                "custom:theme" | "custom:accent" => Icon::Theme,
+                "custom:theme" | "custom:accent" | "custom:theme_studio" => Icon::Theme,
                 "custom:sidebar" | "custom:topbar" | "custom:statusbar" | "custom:headers" => Icon::Views,
                 "custom:icons" => Icon::Skills,
                 "custom:save" => Icon::Save,

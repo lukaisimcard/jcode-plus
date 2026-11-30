@@ -56,6 +56,8 @@ pub mod stop_queue;
 pub mod tab_bar;
 pub mod tab_drag;
 pub mod theme;
+pub mod theme_custom;
+pub mod theme_editor;
 pub mod threads;
 pub mod tokens;
 pub mod zoom;
@@ -118,6 +120,7 @@ impl Pane {
                 InfoKind::Tokens => "[O] ",
                 InfoKind::Skills => "[L] ",
                 InfoKind::Plugins => "[P] ",
+                InfoKind::Themes => "[H] ",
             },
         }
     }
@@ -376,6 +379,8 @@ pub struct Workspace {
     pub save_ui: session_store::SaveUi,
     /// Tokens / Skills / Plugins views (background data, prompts, context meter).
     pub ext: ext_views::ExtState,
+    /// Theme Studio gallery / editor state.
+    pub themes: theme_editor::ThemeStudioUi,
 }
 
 impl Workspace {
@@ -441,6 +446,7 @@ impl Workspace {
             shortcuts: Default::default(),
             save_ui: Default::default(),
             ext: Default::default(),
+            themes: Default::default(),
         }
     }
 
@@ -484,6 +490,7 @@ impl Workspace {
             shortcuts: Default::default(),
             save_ui: Default::default(),
             ext: Default::default(),
+            themes: Default::default(),
         }
     }
 
@@ -996,7 +1003,8 @@ impl Workspace {
     fn apply_studio_action(&mut self, action: &str) -> bool {
         match action {
             "custom:theme" => {
-                self.profile.theme = self.profile.theme.next();
+                let next = self.profile.theme.next();
+                self.profile.set_builtin_theme(next);
                 self.profile_dirty = true;
                 true
             },
@@ -1077,6 +1085,10 @@ impl Workspace {
             "custom:shortcuts" => {
                 let snap = self.info_snapshot();
                 self.open_or_focus_info_tab(InfoKind::Shortcuts, &snap);
+                true
+            },
+            "custom:theme_studio" => {
+                self.open_theme_studio();
                 true
             },
             other => self.session_action(other),
@@ -1198,6 +1210,7 @@ impl Workspace {
         let header_h = self.pane_header_height(ch);
         let rects_copy = self.last_pane_rects.clone();
         let mut shortcuts_view = None;
+        let mut themes_view = None;
         let mut ext_view = None;
 
         for (pane_id, outer) in rects_copy {
@@ -1338,6 +1351,10 @@ impl Workspace {
                         shortcuts_view = Some((inner, is_focused));
                         continue;
                     }
+                    if info.kind == InfoKind::Themes {
+                        themes_view = Some((inner, is_focused));
+                        continue;
+                    }
                     if ext_views::is_ext(info.kind) {
                         info.sync_ext(&self.ext.rows());
                         if is_focused {
@@ -1361,6 +1378,7 @@ impl Workspace {
             }
         }
         self.build_shortcuts_view(shortcuts_view, cw, ch, &pal, &mut overlay);
+        self.build_theme_studio(themes_view, cw, ch, &pal, &mut overlay);
         self.build_ext_overlay(ext_view, cw, ch, &pal, &mut overlay);
 
         // Top studio header & workspace tabs.
@@ -1416,7 +1434,7 @@ impl Workspace {
                 cw,
                 ch,
                 &side_tabs,
-                self.profile.theme.name(),
+                self.profile.theme_label(),
                 &side_opts,
                 &pal,
                 &mut overlay.rects,
@@ -1445,7 +1463,7 @@ impl Workspace {
                 tab_count: self.tabs.len(),
                 pane_count: self.panes.len(),
                 hover: self.hover_pos,
-                theme_name: Some(self.profile.theme.name()),
+                theme_name: Some(self.profile.theme_label()),
                 context: context.as_ref().map(|(l, f)| (l.as_str(), *f)),
             };
             self.status_bar.build(
@@ -1549,6 +1567,9 @@ impl Workspace {
         if let Some(res) = self.shortcuts_modal_key(key, &mods) {
             return res;
         }
+        if let Some(res) = self.themes_modal_key(key, &mods) {
+            return res;
+        }
         if self.stopq_key(key, mods) {
             return WorkspaceInputResult::Consumed;
         }
@@ -1572,6 +1593,9 @@ impl Workspace {
             }
         }
         if let Some(res) = self.shortcuts_view_key(key, &mods) {
+            return res;
+        }
+        if let Some(res) = self.themes_view_key(key, &mods, window_id, proxy, clipboard_copy) {
             return res;
         }
 
@@ -1677,6 +1701,9 @@ impl Workspace {
         proxy: &EventLoopProxy<Event>,
         clipboard_copy: &mut dyn FnMut(&str),
     ) -> WorkspaceInputResult {
+        if state == ElementState::Released && button == MouseButton::Left && self.themes_release() {
+            return WorkspaceInputResult::Consumed;
+        }
         if state == ElementState::Released
             && button == MouseButton::Left
             && self.sidebar_release(window_size)
@@ -1707,6 +1734,9 @@ impl Workspace {
             return WorkspaceInputResult::Ignored;
         }
         if self.shortcuts_press(px, py) {
+            return WorkspaceInputResult::Consumed;
+        }
+        if self.themes_press(px, py) {
             return WorkspaceInputResult::Consumed;
         }
         if self.model_picker_click(px, py) {
@@ -1903,6 +1933,10 @@ impl Workspace {
                         self.shortcuts_click(px, py);
                         return WorkspaceInputResult::Consumed;
                     }
+                    if info.kind == InfoKind::Themes {
+                        self.themes_click(px, py, window_id, proxy, clipboard_copy);
+                        return WorkspaceInputResult::Consumed;
+                    }
                     info_action = info.handle_click(px, py, inner_rect, cw, ch);
                 }
             }
@@ -1929,6 +1963,9 @@ impl Workspace {
 
     pub fn handle_cursor_moved(&mut self, px: f32, py: f32, window_size: &SizeInfo) -> bool {
         let prev_hover = self.hover_pos.replace((px, py));
+        if self.themes_motion(px, py) {
+            return true;
+        }
         if self.model_picker_hover(px, py) || self.model_picker.is_open() {
             return true;
         }
@@ -1997,6 +2034,9 @@ impl Workspace {
             return true;
         }
         if self.shortcuts_wheel(delta) {
+            return true;
+        }
+        if self.themes_wheel(delta) {
             return true;
         }
         let active_id = self.active_pane_id();

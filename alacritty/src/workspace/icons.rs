@@ -228,6 +228,7 @@ pub fn info_icon(kind: crate::workspace::info_pane::InfoKind) -> Icon {
         InfoKind::Tokens => Icon::Tokens,
         InfoKind::Skills => Icon::Skills,
         InfoKind::Plugins => Icon::Plugins,
+        InfoKind::Themes => Icon::Theme,
     }
 }
 

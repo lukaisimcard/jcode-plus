@@ -185,6 +185,7 @@ fn info_name(kind: InfoKind) -> &'static str {
         InfoKind::Tokens => "tokens",
         InfoKind::Skills => "skills",
         InfoKind::Plugins => "plugins",
+        InfoKind::Themes => "themes",
     }
 }
 
@@ -199,6 +200,7 @@ fn info_kind(name: &str) -> Option<InfoKind> {
         "tokens" => InfoKind::Tokens,
         "skills" => InfoKind::Skills,
         "plugins" => InfoKind::Plugins,
+        "themes" => InfoKind::Themes,
         _ => return None,
     })
 }
