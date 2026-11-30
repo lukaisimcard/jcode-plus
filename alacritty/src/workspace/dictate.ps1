@@ -116,6 +116,8 @@ namespace JcodePlus {
 
 $stateDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $restoreFile = Join-Path $stateDir 'mic-restore.txt'
+# Written when Windows dictation answers Unknown, so Auto goes straight to offline for a while.
+$winrtBrokenFile = Join-Path $stateDir 'winrt-dictation-broken.txt'
 
 # A previous run that was killed before restoring the default microphone.
 if (Test-Path $restoreFile) {
@@ -207,6 +209,7 @@ function Run-WinRT {
     $task = $asResult.Invoke($null, @($op))
     Say 'READY' 'windows'
     $stopAt = $null
+    $worked = $false
     while ($true) {
         Start-Sleep -Milliseconds 60
         Pump-Level
@@ -214,9 +217,18 @@ function Run-WinRT {
         if ($task.IsCompleted) {
             if ($task.IsFaulted) { throw $task.Exception.InnerException }
             $r = $task.Result
+            # Some Windows builds return Unknown with no text for every dictation attempt
+            # (an OS recognizer fault, also seen in packaged apps). Remember it and fall back.
+            if (-not $worked -and -not $r.Text -and "$($r.Status)" -eq 'Unknown') {
+                try { Set-Content -Path $winrtBrokenFile -Value ([DateTime]::UtcNow.ToString('o')) -Encoding ASCII } catch {}
+                throw 'Windows dictation is not working on this PC (result status Unknown)'
+            }
             if ($r.Text) { Say 'FINAL' $r.Text }
             switch ("$($r.Status)") {
-                'Success' {}
+                'Success' {
+                    $worked = $true
+                    Remove-Item $winrtBrokenFile -ErrorAction SilentlyContinue
+                }
                 'TimeoutExceeded' {}
                 'UserCanceled' {}
                 'AudioQualityFailure' { Say 'NOTE' 'Audio too quiet or noisy. Check the microphone in Settings > Voice' }
@@ -307,6 +319,13 @@ try {
 
     $engine = "$env:JCODE_PLUS_DICTATE_ENGINE".Trim().ToLowerInvariant()
     $useSapi = $engine -eq 'sapi' -or $engine -eq 'offline' -or $env:JCODE_PLUS_DICTATE_WAV
+    if (-not $useSapi -and $engine -ne 'windows' -and (Test-Path $winrtBrokenFile)) {
+        $age = [DateTime]::UtcNow - (Get-Item $winrtBrokenFile).LastWriteTimeUtc
+        if ($age.TotalDays -lt 3) {
+            $useSapi = $true
+            Say 'NOTE' 'Offline engine (Windows dictation is not working on this PC)'
+        }
+    }
     if (-not $useSapi) {
         try { Run-WinRT; exit 0 }
         catch {

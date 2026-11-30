@@ -647,8 +647,8 @@ fn no_speech_message(peak: Option<u8>, engine: Option<&str>) -> String {
              Settings > Voice Microphone"
         )
     } else if engine == Some("offline") {
-        "No speech recognized by the offline engine. Try Voice Engine: Windows online, or a \
-         longer Voice Pause"
+        "No speech recognized by the offline engine. Speak clearly for a few seconds before \
+         stopping, and check the mic level bars move"
             .into()
     } else {
         "No speech recognized. Speak a little longer before stopping, or raise Voice Pause in \
