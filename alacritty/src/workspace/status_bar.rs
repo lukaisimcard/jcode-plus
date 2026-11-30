@@ -231,7 +231,7 @@ mod tests {
         assert!(text.iter().any(|t| t.text.contains("main")));
         assert!(text.iter().any(|t| t.text.ends_with("claude-opus")));
         assert!(text.iter().any(|t| t.text == "\u{2442} main"));
-        assert!(text.iter().any(|t| t.text == "\u{2699} Settings"));
+        assert!(text.iter().any(|t| t.text == "\u{26ed} Settings"));
         assert!(bar.zones.iter().any(|z| z.hit == StatusBarHit::SaveStudio));
         assert!(bar.zones.iter().any(|z| z.hit == StatusBarHit::OpenSettings));
         assert!(bar.zones.iter().any(|z| z.hit == StatusBarHit::CycleTheme));

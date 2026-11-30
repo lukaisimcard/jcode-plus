@@ -972,8 +972,6 @@ impl Workspace {
                 self.zoom(-1);
                 true
             },
-            "custom:sidebar" => {
-                self.profile.show_sidebar = !self.profile.show_sidebar;
             "custom:font_reset" => {
                 self.zoom(0);
                 true
@@ -983,6 +981,8 @@ impl Workspace {
                 self.profile_dirty = true;
                 true
             },
+            "custom:sidebar" => {
+                self.profile.show_sidebar = !self.profile.show_sidebar;
                 true
             },
             "custom:topbar" => {
@@ -1438,14 +1438,6 @@ fn pane_stub(pane: &Pane) -> Pane {
     initial_pane_placeholder(pane)
 }
 
-pub enum WorkspaceInputResult {
-    Ignored,
-    Consumed,
-    Detach(DetachPayload),
-    AttachWindow,
-    CloseWindow,
-    /// Move a whole tab to another / a new window (executed by the event `Processor`).
-    /// `grab` is the cursor offset inside the dragged chip, used to place a new window.
 /// UI cell when known, else the terminal cell of `window_size`.
 fn ui_or_term(ui_cell: (f32, f32), window_size: &SizeInfo) -> (f32, f32) {
     if ui_cell.0 > 0.0 && ui_cell.1 > 0.0 {
@@ -1455,6 +1447,14 @@ fn ui_or_term(ui_cell: (f32, f32), window_size: &SizeInfo) -> (f32, f32) {
     }
 }
 
+pub enum WorkspaceInputResult {
+    Ignored,
+    Consumed,
+    Detach(DetachPayload),
+    AttachWindow,
+    CloseWindow,
+    /// Move a whole tab to another / a new window (executed by the event `Processor`).
+    /// `grab` is the cursor offset inside the dragged chip, used to place a new window.
     MoveTab { tab_id: TabId, target: tab_drag::TabMoveTarget, grab: (f32, f32) },
     /// Pull every tab of every other jcode+ window into this one.
     MergeAllWindows,
@@ -2062,10 +2062,6 @@ mod tests {
     }
 
     #[test]
-    fn split_pane_detach_leaves_sibling_tab_intact() {
-        let p1 = test_info_pane("One", InfoKind::Diagnostics);
-        let p2 = test_info_pane("Two", InfoKind::Graphics);
-    #[test]
     fn chrome_layout_follows_ui_cell_not_terminal_cell() {
         let mut ws = Workspace::from_initial_pane(test_info_pane("a", InfoKind::Diagnostics));
         ws.profile = StudioProfile::default();
@@ -2101,6 +2097,10 @@ mod tests {
         assert!(b.columns() < a.columns() && b.screen_lines() < a.screen_lines());
     }
 
+    #[test]
+    fn split_pane_detach_leaves_sibling_tab_intact() {
+        let p1 = test_info_pane("One", InfoKind::Diagnostics);
+        let p2 = test_info_pane("Two", InfoKind::Graphics);
         let mut ws = Workspace::from_initial_pane(p1);
         ws.split_active_pane(p2, SplitAxis::Horizontal, true);
         assert_eq!(ws.tabs[0].root.leaf_count(), 2);

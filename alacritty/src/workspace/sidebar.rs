@@ -196,6 +196,7 @@ impl SidebarLayout {
         let chevron = if folded { Icon::Folded.glyph() } else { Icon::Unfolded.glyph() };
         let fg = if hovered { pal.text_primary } else { pal.text_muted };
         text.push(OverlayTextLine { x: pad_x + 2.0, y: *cur_y, text: chevron.into(), fg, bg });
+        let max = ((inner_w - 4.0) / cell_w).floor().max(4.0) as usize - 2;
         text.push(OverlayTextLine {
             x: (pad_x + 2.0 + text_px(2, cell_w)).round(),
             y: *cur_y,
@@ -602,8 +603,8 @@ impl SidebarLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::workspace::theme::StudioProfile;
     use crate::workspace::icons::IconStyle;
+    use crate::workspace::theme::StudioProfile;
 
     fn build(w: f32, opts: &SidebarOpts) -> (SidebarLayout, Vec<OverlayTextLine>) {
         let pal = StudioProfile::default().palette();
@@ -659,7 +660,6 @@ mod tests {
         assert!(sb.zones.iter().any(|z| z.hit == SidebarHit::ToggleCollapse));
         assert!(sb.zones.iter().any(|z| z.hit == SidebarHit::OpenView(InfoKind::Customize)));
         assert!(!text.iter().any(|l| l.text.contains("Repo")));
-    }
         // Rail shows real icons, not the old P/T/R/V/S letters, in every icon style.
         for style in IconStyle::ALL {
             icons::set_style(style);
@@ -687,6 +687,7 @@ mod tests {
             assert!(text.iter().any(|l| l.text.ends_with("New Thread")));
         }
         icons::set_style(IconStyle::Symbols);
+    }
 
     #[test]
     fn split_row_right_aligns_when_wide() {

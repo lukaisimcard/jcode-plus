@@ -504,6 +504,7 @@ impl Workspace {
         if !self.tab_bar_visible() {
             self.model_picker.pill = None;
         }
+        let (cw, ch) = self.ui_metrics(window_size);
         self.model_picker.build_popup(
             window_size.width(),
             window_size.height(),
@@ -521,7 +522,6 @@ impl Workspace {
         let wake = self.wake_proxy();
         let provider = self.spawn_defaults.provider.clone();
         let model = self.spawn_defaults.model.clone();
-        let (cw, ch) = self.ui_metrics(window_size);
         self.model_picker.toggle(provider.as_deref(), model.as_deref(), wake);
     }
 

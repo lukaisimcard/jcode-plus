@@ -140,16 +140,16 @@ impl Icon {
             Self::Recent => ("\u{1f558}", "\u{25f7}", "R"),
             Self::Views => ("\u{1f4d1}", "\u{25a6}", "V"),
             Self::Sessions => ("\u{1f4ac}", "\u{25a4}", "S"),
-            Self::Tasks => ("\u{1f4cb}", "\u{2611}", "T"),
+            Self::Tasks => ("\u{1f4cb}", "\u{2263}", "T"),
             Self::Images => ("\u{1f4f7}", "\u{25a3}", "I"),
-            Self::Settings => ("\u{1f527}", "\u{2699}", "S"),
+            Self::Settings => ("\u{1f527}", "\u{26ed}", "S"),
             Self::Diagnostics => ("\u{1f4a1}", "\u{25c9}", "D"),
             Self::Model => ("\u{1f9e0}", "\u{25c6}", ""),
             Self::Effort => ("\u{26a1}", "\u{21af}", ""),
             Self::Split => ("\u{1fa9f}", "\u{25eb}", "|"),
             Self::Pane => ("\u{1f532}", "\u{229e}", ""),
             Self::Close => ("\u{274c}", "\u{2715}", "\u{00d7}"),
-            Self::Popout => ("\u{1f4e4}", "\u{2197}", "\u{2191}"),
+            Self::Popout => ("\u{1f4e4}", "\u{21d7}", "\u{2191}"),
             Self::CollapseSidebar => ("\u{00ab}", "\u{00ab}", "\u{00ab}"),
             Self::ExpandSidebar => ("\u{00bb}", "\u{00bb}", "\u{00bb}"),
             Self::Folded => ("\u{25b8}", "\u{25b8}", "\u{25b8}"),
@@ -160,12 +160,12 @@ impl Icon {
             Self::Search => ("\u{1f50d}", "\u{2315}", "/"),
             Self::Stop => ("\u{1f6d1}", "\u{25a0}", "Stop"),
             Self::Queue => ("\u{1f4e5}", "\u{22ef}", "Queue"),
-            Self::Send => ("\u{1f680}", "\u{25b6}", ">"),
+            Self::Send => ("\u{1f680}", "\u{25b7}", ">"),
             Self::Tokens => ("\u{1f4ca}", "\u{25c8}", ""),
             Self::Skills => ("\u{2728}", "\u{2605}", ""),
             Self::Plugins => ("\u{1f9e9}", "\u{29c9}", ""),
             Self::Shortcuts => ("\u{1f511}", "\u{2318}", ""),
-            Self::Warning => ("\u{2757}", "\u{26a0}", "!"),
+            Self::Warning => ("\u{2757}", "\u{25b3}", "!"),
             Self::Success => ("\u{2705}", "\u{2713}", ""),
             Self::Running => ("\u{23f3}", "\u{25cf}", "*"),
         }
@@ -303,18 +303,30 @@ pub fn cells(s: &str) -> usize {
     s.chars().map(|c| c.width().unwrap_or(1).max(1)).sum()
 }
 
+/// Narrow (1-cell) symbols whose fallback glyph is drawn wider than a Consolas cell and
+/// bleeds into the next one (measured in jcode+ screenshots). Symbols mode avoids code points
+/// with the Unicode Emoji property (DirectWrite maps those to Segoe UI Emoji, which draws
+/// them double width), so this list stays short.
+const OVERHANG: [char; 3] = ['\u{2605}', '\u{2318}', '\u{29c9}'];
+
+/// Cells an icon visually occupies: [`cells`] plus one for overhanging fallback glyphs.
+pub fn span(s: &str) -> usize {
+    cells(s) + s.chars().filter(|c| OVERHANG.contains(c)).count()
+}
+
 /// `icon label` as one string (single allocation), `label` ellipsized so the whole string
 /// fits in `max_cells`. Without an icon (`Off`) this is just the ellipsized label.
 pub fn labeled(icon: &str, label: &str, max_cells: usize) -> String {
-    let slot = if icon.is_empty() { 0 } else { cells(icon) + 1 };
+    let pad = if icon.is_empty() { 0 } else { span(icon) - cells(icon) + 1 };
+    let slot = if icon.is_empty() { 0 } else { cells(icon) + pad };
     if slot > max_cells {
         return clip_cells(label, max_cells);
     }
     let body = clip_cells(label, max_cells - slot);
-    let mut out = String::with_capacity(icon.len() + 1 + body.len());
+    let mut out = String::with_capacity(icon.len() + pad + body.len());
     if !icon.is_empty() {
         out.push_str(icon);
-        out.push(' ');
+        out.extend(std::iter::repeat_n(' ', pad));
     }
     out.push_str(&body);
     out
@@ -378,6 +390,13 @@ mod tests {
             }
             assert_eq!(cells(symbol), 1, "{icon:?} symbol {symbol}");
             assert_eq!(symbol.chars().count(), 1, "{icon:?}");
+            // Emoji-property code points get mapped to Segoe UI Emoji and drawn double width
+            // (seen in jcode+ screenshots), so Symbols mode must never use them.
+            const EMOJI_PROPERTY: [char; 12] = [
+                '\u{2699}', '\u{26a0}', '\u{2611}', '\u{25b6}', '\u{2197}', '\u{2714}', '\u{2716}',
+                '\u{25fc}', '\u{2b50}', '\u{23f9}', '\u{2328}', '\u{2702}',
+            ];
+            assert!(!symbol.chars().any(|c| EMOJI_PROPERTY.contains(&c)), "{icon:?} {symbol}");
             let want = if icon.is_chevron() { 1 } else { 2 };
             assert_eq!(cells(emoji), want, "{icon:?} emoji {emoji}");
             assert_eq!(emoji.chars().count(), 1, "{icon:?}");

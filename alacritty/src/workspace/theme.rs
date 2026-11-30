@@ -812,9 +812,6 @@ mod tests {
     }
 
     #[test]
-    fn aero_is_neutral_dark_graphite() {
-        let p = StudioThemeId::Aero.palette();
-    #[test]
     fn old_studio_toml_loads_with_terminal_and_ui_defaults() {
         // A pre-split config: only font_size_px, no terminal_font_pt / ui_scale.
         let old = "theme = \"T3Code\"\nfont_size_px = 14.25\nopacity = 1.0\n";
@@ -852,6 +849,9 @@ mod tests {
         assert_eq!(p.terminal_pt(), 32.0);
     }
 
+    #[test]
+    fn aero_is_neutral_dark_graphite() {
+        let p = StudioThemeId::Aero.palette();
         let chroma = |c: Rgb| c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b);
         for c in [p.window_bg, p.sidebar_bg, p.topbar_bg, p.statusbar_bg, p.pane_bg, p.border, p.text_primary] {
             assert!(chroma(c) <= 4, "{c:?} is tinted");
