@@ -1507,8 +1507,8 @@ impl Workspace {
         }
 
         self.build_model_popup(window_size, &pal, &mut overlay);
-        self.build_stopq_overlay(window_size, &pal, &mut overlay);
         self.build_code_badges(window_size, &pal, &mut overlay);
+        self.build_stopq_overlay(window_size, &pal, &mut overlay);
         self.build_tab_drag_overlay(win_w, win_h, cw, ch, &pal, &mut overlay);
         self.build_cheat_sheet(win_w, win_h, cw, ch, &pal, &mut overlay);
         self.build_save_toast(win_w, win_h, cw, ch, &pal, &mut overlay);
@@ -1791,10 +1791,10 @@ impl Workspace {
         if self.stopq_click(px, py) {
             return WorkspaceInputResult::Consumed;
         }
-        if self.sidebar_press(px, py, window_size) {
         if self.code_badge_click(px, py, window_id, proxy) {
             return WorkspaceInputResult::Consumed;
         }
+        if self.sidebar_press(px, py, window_size) {
             return WorkspaceInputResult::Consumed;
         }
 
@@ -2051,13 +2051,13 @@ impl Workspace {
             if self.stopq_hover_changed(prev_hover, (px, py)) {
                 self.hover_dirty = true;
             }
-            let in_chrome = |p: Option<(f32, f32)>, ws: &Self| {
             let badge_hit = |p: Option<(f32, f32)>| {
                 p.and_then(|(x, y)| self.code_badges.iter().position(|b| b.rect.contains(x, y)))
             };
             if badge_hit(prev_hover) != badge_hit(Some((px, py))) {
                 self.hover_dirty = true;
             }
+            let in_chrome = |p: Option<(f32, f32)>, ws: &Self| {
                 p.is_some_and(|(x, y)| ws.point_in_chrome(x, y, window_size))
             };
             let now_in = in_chrome(Some((px, py)), self);
