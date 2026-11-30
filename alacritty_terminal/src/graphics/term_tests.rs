@@ -43,7 +43,10 @@ impl Harness {
         let Self { term, events, parser, interceptor, replies } = self;
         interceptor.feed(bytes, |segment| match segment {
             Segment::Text(text) => parser.advance(term, text),
-            Segment::KittyGraphics(apc) => replies.extend(term.handle_kitty_graphics(&apc).reply),
+            Segment::KittyGraphics(apc) => {
+                crate::event_loop::settle_sync(parser, term);
+                replies.extend(term.handle_kitty_graphics(&apc).reply)
+            },
             Segment::Notification { title, body, urgency } => {
                 events.send_event(Event::Notification { title, body, urgency })
             },
@@ -88,6 +91,41 @@ fn placement_uses_cursor_and_moves_it() {
     // Cursor ends after the bottom-right cell; text continues there.
     assert_eq!(h.term.grid()[Line(1)][Column(5)].c, 'Z');
     assert_eq!(h.term.grid()[Line(0)][Column(0)].c, 'a');
+}
+
+#[test]
+fn placement_inside_synchronized_update_uses_buffered_cursor() {
+    let mut h = Harness::new(20, 10);
+    // jcode wraps every frame in DEC 2026; the image must land after the buffered text.
+    let mut bytes = b"\x1b[?2026hab".to_vec();
+    bytes.extend(rgba_apc("a=T,i=1,q=2", 25, 30));
+    bytes.extend_from_slice(b"Z\x1b[?2026l");
+    for chunk in bytes.chunks(5) {
+        h.feed(chunk);
+    }
+
+    let graphics = h.term.renderable_graphics();
+    assert_eq!(graphics.placements.len(), 1);
+    let p = graphics.placements[0];
+    assert_eq!((p.line, p.col, p.cols, p.rows), (0, 2, 3, 2));
+    assert_eq!(h.term.grid()[Line(0)][Column(0)].c, 'a');
+    assert_eq!(h.term.grid()[Line(1)][Column(5)].c, 'Z');
+    // The rest of the frame is still synchronized until ESU arrives.
+    assert_eq!(h.parser.sync_bytes_count(), 0);
+}
+
+#[test]
+fn sync_stays_active_after_out_of_band_graphics() {
+    let mut h = Harness::new(20, 10);
+    let mut bytes = b"\x1b[?2026hab".to_vec();
+    bytes.extend(rgba_apc("a=T,i=1,q=2", 10, 20));
+    bytes.extend_from_slice(b"cd");
+    h.feed(&bytes);
+    // Text after the image is buffered again (frame not yet complete).
+    assert!(h.parser.sync_timeout().sync_timeout().is_some());
+    assert_eq!(h.term.grid()[Line(0)][Column(3)].c, ' ');
+    h.feed(b"\x1b[?2026l");
+    assert_eq!(h.term.grid()[Line(0)][Column(3)].c, 'c');
 }
 
 #[test]

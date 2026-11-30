@@ -27,6 +27,24 @@ pub(crate) const READ_BUFFER_SIZE: usize = 0x10_0000;
 /// Max bytes to read from the PTY while the terminal is locked.
 const MAX_LOCKED_READ: usize = u16::MAX as usize;
 
+/// Whether a DEC 2026 synchronized update is currently buffering text.
+#[inline]
+pub(crate) fn sync_pending(parser: &ansi::Processor) -> bool {
+    parser.sync_timeout().sync_timeout().is_some()
+}
+
+/// Apply text buffered by a pending synchronized update, then resume synchronizing.
+///
+/// Used before acting on sequences the interceptor handles out of band (Kitty graphics),
+/// which would otherwise be applied ahead of the text that preceded them in the stream.
+pub(crate) fn settle_sync<H: ansi::Handler>(parser: &mut ansi::Processor, handler: &mut H) {
+    if !sync_pending(parser) {
+        return;
+    }
+    parser.stop_sync(handler);
+    parser.advance(handler, b"\x1b[?2026h");
+}
+
 /// Messages that may be sent to the `EventLoop`.
 #[derive(Debug)]
 pub enum Msg {
@@ -118,6 +136,7 @@ where
     {
         let mut unprocessed = 0;
         let mut processed = 0;
+        let mut needs_wakeup = false;
 
         // Reserve the next terminal lock for PTY reading.
         let _terminal_lease = Some(self.terminal.lease());
@@ -157,19 +176,30 @@ where
             }
 
             // Parse the incoming bytes in exact stream order.
+            //
+            // Text can be held back by a DEC 2026 synchronized update while intercepted
+            // sequences (graphics) act on the terminal immediately, so buffered text is
+            // settled first to keep their relative order. Redraws are only requested when
+            // bytes were applied outside of a pending synchronized update, so partial frames
+            // are never painted (spec IMP-004 / CON-003).
             let write_list = &mut state.write_list;
             let parser = &mut state.parser;
             let event_proxy = &self.event_proxy;
+            let wake = &mut needs_wakeup;
             state.interceptor.feed(&buf[..unprocessed], |seg| match seg {
                 Segment::Text(bytes) => {
+                    let before = parser.sync_bytes_count();
                     parser.advance(&mut **terminal, bytes);
+                    // Fewer bytes buffered than fed means some were applied directly.
+                    *wake |= parser.sync_bytes_count() < before + bytes.len();
                 },
                 Segment::KittyGraphics(apc) => {
+                    settle_sync(parser, &mut **terminal);
                     let outcome = terminal.handle_kitty_graphics(&apc);
                     if let Some(reply) = outcome.reply {
                         write_list.push_back(Cow::Owned(reply.into_bytes()));
                     }
-                    if outcome.changed {
+                    if outcome.changed && !sync_pending(parser) {
                         event_proxy.send_event(Event::Wakeup);
                     }
                 },
@@ -192,8 +222,9 @@ where
             }
         }
 
-        // Queue terminal redraw unless all processed bytes were synchronized.
-        if state.parser.sync_bytes_count() < processed && processed > 0 {
+        // Queue terminal redraw unless all applied bytes belong to a pending synchronized
+        // update (that frame is drawn when it ends or times out).
+        if needs_wakeup && processed > 0 {
             self.event_proxy.send_event(Event::Wakeup);
         }
 

@@ -129,7 +129,11 @@ impl DamageTracker {
             let start = cmp::max(selection.start.line.0 + display_offset, 0) as usize;
             let end = (selection.end.line.0 + display_offset).clamp(0, last_visible_line) as usize;
             for line in start..=end {
-                self.frame().lines[line].expand(0, columns - 1);
+                let frame = self.frame();
+                match frame.lines.get_mut(line) {
+                    Some(line) => line.expand(0, columns.saturating_sub(1)),
+                    None => frame.full = true,
+                }
             }
         }
     }
@@ -148,14 +152,24 @@ pub struct FrameDamage {
 
 impl FrameDamage {
     /// Damage line for the given frame.
+    ///
+    /// Terminal damage is sized by the terminal grid while the tracker is sized by the display;
+    /// the two briefly disagree while a resize is in flight (pane splits, zoom), so lines outside
+    /// the tracker are dropped and the frame is redrawn in full instead of panicking.
     #[inline]
     pub fn damage_line(&mut self, damage: LineDamageBounds) {
-        self.lines[damage.line].expand(damage.left, damage.right);
+        match self.lines.get_mut(damage.line) {
+            Some(line) => line.expand(damage.left, damage.right),
+            None => self.full = true,
+        }
     }
 
     #[inline]
     pub fn damage_point(&mut self, point: Point<usize>) {
-        self.lines[point.line].expand(point.column.0, point.column.0);
+        match self.lines.get_mut(point.line) {
+            Some(line) => line.expand(point.column.0, point.column.0),
+            None => self.full = true,
+        }
     }
 
     /// Mark the frame as fully damaged.
@@ -193,8 +207,11 @@ impl FrameDamage {
     /// Check if a range is damaged.
     #[inline]
     pub fn intersects(&self, start: Point<usize>, end: Point<usize>) -> bool {
-        let start_line = &self.lines[start.line];
-        let end_line = &self.lines[end.line];
+        let (Some(start_line), Some(end_line)) = (self.lines.get(start.line), self.lines.get(end.line))
+        else {
+            // Out of the tracked viewport (size change in flight): treat as damaged.
+            return true;
+        };
         self.full
             || (start_line.left..=start_line.right).contains(&start.column)
             || (end_line.left..=end_line.right).contains(&end.column)
@@ -301,6 +318,7 @@ fn merge_rects(lhs: Rect, rhs: Rect) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alacritty_terminal::index::Column;
 
     #[test]
     fn damage_rect_math() {
@@ -363,6 +381,35 @@ mod tests {
 
         // The y math must not underflow and panic.
         let _: Vec<Rect> = iter.collect();
+    }
+
+    #[test]
+    fn damage_beyond_tracker_size_marks_full_instead_of_panicking() {
+        // Tracker sized for a small pane, terminal damage from a larger grid (resize in flight).
+        let mut tracker = DamageTracker::new(4, 10);
+        tracker.swap_damage();
+        tracker.swap_damage();
+        assert!(!tracker.frame().full);
+        tracker.frame().damage_line(LineDamageBounds::new(9, 0, 3));
+        assert!(tracker.frame().full);
+
+        tracker.swap_damage();
+        tracker.swap_damage();
+        tracker.frame().damage_point(Point::new(40, Column(2)));
+        assert!(tracker.frame().full);
+        assert!(tracker.frame().intersects(Point::new(0, Column(0)), Point::new(99, Column(0))));
+
+        // Selection reaching past the tracked lines.
+        tracker.swap_damage();
+        tracker.swap_damage();
+        tracker.screen_lines = 50;
+        let range = SelectionRange::new(
+            alacritty_terminal::index::Point::new(alacritty_terminal::index::Line(0), Column(0)),
+            alacritty_terminal::index::Point::new(alacritty_terminal::index::Line(30), Column(0)),
+            false,
+        );
+        tracker.damage_selection(Some(range), 0);
+        assert!(tracker.frame().full);
     }
 
     #[test]

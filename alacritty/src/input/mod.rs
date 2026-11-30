@@ -697,6 +697,8 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
 
         // Move vi mode cursor to mouse click position.
         if self.ctx.terminal().mode().contains(TermMode::VI) && !self.ctx.search_active() {
+            // Pane-derived points can lie outside this grid; vi motions index the grid with it.
+            let point = crate::event::clamp_to_grid(self.ctx.terminal(), point);
             self.ctx.terminal_mut().vi_mode_cursor.point = point;
             self.ctx.mark_dirty();
         }
