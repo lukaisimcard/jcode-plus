@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>jcode+</title>
+  <!-- Generated geometry mirrors extra/logo/make-icon.ps1 -->
+  <rect x="40" y="40" width="944" height="944" rx="230" fill="#0a0a0a" stroke="#3a3a3a" stroke-width="12"/>
+  <g fill="#fff">
+    <circle cx="402" cy="292" r="56"/>
+    <path d="M346 410h112v230a166 166 0 0 1 -166 166h-62v-112h62a54 54 0 0 0 54 -54z"/>
+    <rect x="556" y="400" width="248" height="72"/>
+    <rect x="644" y="312" width="72" height="248"/>
+  </g>
+</svg>
