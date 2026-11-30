@@ -370,6 +370,10 @@ pub struct Workspace {
     pub sidebar_ui: sidebar_geom::SidebarUi,
     /// Tab strip drag (reorder / tear-off / merge) and right-click tab menu.
     pub tab_drag: tab_drag::TabDragState,
+    /// Number of other jcode+ windows (set by the event processor), drives the Merge back action.
+    pub peer_windows: usize,
+    /// Another window is dragging a tab/window over this tab strip: highlight it as a drop target.
+    pub drop_hover: bool,
     /// Stop / Queue composer popover and hit zones.
     pub stopq: stop_queue::StopqUi,
     /// Resolved shortcut map (rebuilt only when `profile.keybinds` changes).
@@ -442,6 +446,8 @@ impl Workspace {
             projects: Default::default(),
             sidebar_ui: Default::default(),
             tab_drag: Default::default(),
+            peer_windows: 0,
+            drop_hover: false,
             stopq: Default::default(),
             keymap: Default::default(),
             shortcuts: Default::default(),
@@ -486,6 +492,8 @@ impl Workspace {
             projects: Default::default(),
             sidebar_ui: Default::default(),
             tab_drag: Default::default(),
+            peer_windows: 0,
+            drop_hover: false,
             stopq: Default::default(),
             keymap: Default::default(),
             shortcuts: Default::default(),
@@ -1413,6 +1421,7 @@ impl Workspace {
                 sidebar_open: self.profile.show_sidebar,
                 project: project_name.as_deref(),
                 hover: self.hover_pos,
+                merge_back: self.peer_windows > 0,
             };
             self.tab_bar.build(&params, &pal, &mut overlay.rects, &mut overlay.text);
             drop(chips);
@@ -1808,6 +1817,13 @@ impl Workspace {
                         if let Some(payload) = self.detach_active() {
                             return WorkspaceInputResult::Detach(payload);
                         }
+                    },
+                    TabBarHit::MergeBack => {
+                        return WorkspaceInputResult::MoveTab {
+                            tab_id: self.active_tab().id,
+                            target: tab_drag::TabMoveTarget::OtherWindow,
+                            grab: (40.0, 12.0),
+                        };
                     },
                 }
                 return WorkspaceInputResult::Consumed;

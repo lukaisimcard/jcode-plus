@@ -56,6 +56,8 @@ pub enum TabBarHit {
     OpenCustomize,
     CycleSort,
     DetachActive,
+    /// Send the active tab back into another jcode+ window (shown only with 2+ windows).
+    MergeBack,
 }
 
 /// Per-frame inputs for [`TabBarLayout::build`].
@@ -70,6 +72,8 @@ pub struct TabBarParams<'a> {
     pub project: Option<&'a str>,
     /// Current mouse position for hover backgrounds.
     pub hover: Option<(f32, f32)>,
+    /// Another jcode+ window exists: show the "Merge back" action.
+    pub merge_back: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -236,10 +240,14 @@ impl TabBarLayout {
         let left_limit = toggle.x + toggle.width + cw * 12.0;
         let new_label = icons::labeled(Icon::NewThread.glyph(), "New thread", 24);
         let split_label = icons::labeled(Icon::Split.prefix(), "Split", 16);
-        let actions: [(&str, TabBarHit, Rgb); 2] = [
+        let merge_label = "Merge back";
+        let mut actions: Vec<(&str, TabBarHit, Rgb)> = vec![
             (&new_label, TabBarHit::NewTerminalTab, pal.text_primary),
             (&split_label, TabBarHit::SplitRight, pal.text_muted),
         ];
+        if p.merge_back {
+            actions.push((merge_label, TabBarHit::MergeBack, pal.accent));
+        }
         for (label, hit, fg) in actions {
             let w = (text_px(icons::cells(label), cw) + 16.0).round();
             if right_x - w < left_limit {
@@ -395,6 +403,7 @@ mod tests {
             sidebar_open: true,
             project: Some("jcode+"),
             hover: None,
+            merge_back: false,
         }
     }
 

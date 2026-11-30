@@ -552,7 +552,14 @@ impl WindowContext {
 
     /// Adopt a profile changed in another window (theme, font, opacity, sidebar, model picks).
     pub fn apply_shared_profile(&mut self, profile: &crate::workspace::theme::StudioProfile) {
+        // Sidebar open/collapsed state is per window: opening or closing it in one window must
+        // not open or close it in the others.
+        let mut profile = profile.clone();
+        profile.show_sidebar = self.workspace.profile.show_sidebar;
+        profile.sidebar_collapsed = self.workspace.profile.sidebar_collapsed;
+        let profile = &profile;
         if self.workspace.profile == *profile {
+            self.shared_profile = profile.clone();
             return;
         }
         let old = mem::replace(&mut self.workspace.profile, profile.clone());

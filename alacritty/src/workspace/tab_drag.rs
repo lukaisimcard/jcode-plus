@@ -63,6 +63,8 @@ pub struct TabDragState {
     pub menu: Dropdown,
     menu_tab: Option<TabId>,
     menu_anchor: Option<PaneRect>,
+    /// Set by the event processor while the dragged tab/window is over another window's strip.
+    pub drop_ready: bool,
 }
 
 /// Global cursor position in physical screen pixels.
@@ -341,6 +343,56 @@ impl Workspace {
             // The tab bar was rebuilt for this frame, so chip rects match the tab order again.
             drag.reorder_pending = false;
         }
+        // Moving a single-tab (popped-out) window: tell the user how to put it back.
+        if self.tab_drag.drag.as_ref().is_some_and(|d| d.active && d.moves_window) {
+            let hint = if self.tab_drag.drop_ready {
+                "Release to merge into the highlighted window"
+            } else {
+                "Drag onto another window's tab bar to merge it back"
+            };
+            let hw = text_px(hint.len(), cw) + 20.0;
+            let bar_h = self.tab_bar.height_px.max(ch);
+            let r = PaneRect::new(((win_w - hw) * 0.5).max(4.0).round(), (bar_h + 8.0).round(), hw, ch + 10.0);
+            let border = if self.tab_drag.drop_ready { pal.accent } else { pal.border };
+            rounded_outline(&mut overlay.rects, r, border, pal.pill_active_bg);
+            overlay.text.push(crate::display::OverlayTextLine {
+                x: (r.x + 10.0).round(),
+                y: (r.y + 5.0).round(),
+                text: hint.into(),
+                fg: pal.text_primary,
+                bg: pal.pill_active_bg,
+            });
+        }
+        // Another window's tab/window is hovering this strip: highlight it as the drop target.
+        if self.drop_hover {
+            let bar_h = self.tab_bar.height_px.max(ch);
+            let r = PaneRect::new(2.0, 2.0, (win_w - 4.0).max(1.0), (bar_h - 4.0).max(1.0));
+            overlay.rects.push(OverlayRect {
+                x: r.x,
+                y: r.y,
+                width: r.width,
+                height: r.height,
+                color: pal.accent,
+                alpha: 0.18,
+            });
+            for edge in [
+                PaneRect::new(r.x, r.y, r.width, 2.0),
+                PaneRect::new(r.x, r.y + r.height - 2.0, r.width, 2.0),
+                PaneRect::new(r.x, r.y, 2.0, r.height),
+                PaneRect::new(r.x + r.width - 2.0, r.y, 2.0, r.height),
+            ] {
+                fill(&mut overlay.rects, edge, pal.accent);
+            }
+            let label = "Drop here to merge";
+            let lw = text_px(label.len(), cw);
+            overlay.text.push(crate::display::OverlayTextLine {
+                x: ((win_w - lw) * 0.5).round(),
+                y: ((bar_h - ch) * 0.5).round(),
+                text: label.into(),
+                fg: pal.text_primary,
+                bg: pal.pill_active_bg,
+            });
+        }
         if let Some(drag) = self.tab_drag.drag.as_ref().filter(|d| d.active && !d.moves_window) {
             if drag.torn {
                 let r = PaneRect::new(
@@ -367,7 +419,11 @@ impl Workspace {
                     fg: pal.text_primary,
                     bg: pal.pill_active_bg,
                 });
-                let hint = "Drop on a tab bar to merge";
+                let hint = if self.tab_drag.drop_ready {
+                    "Release to merge into this window"
+                } else {
+                    "Drop on another window's tab bar to merge"
+                };
                 let hw = text_px(hint.len(), cw);
                 if r.y + r.height + ch + 6.0 < win_h {
                     overlay.text.push(crate::display::OverlayTextLine {

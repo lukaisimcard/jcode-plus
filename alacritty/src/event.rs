@@ -247,6 +247,40 @@ impl Processor {
         }
     }
 
+    /// Track peer window counts (Merge back button) and highlight the tab strip a dragged tab or
+    /// window would merge into, so dropping a popped-out window back is discoverable.
+    fn update_drop_targets(&mut self) {
+        use crate::workspace::tab_drag::screen_cursor;
+        let peers = self.windows.len().saturating_sub(1);
+        // Window that is currently dragging a tab out / moving itself, and the strip under it.
+        let dragging = self.windows.iter().find_map(|(id, w)| {
+            let d = w.workspace.tab_drag.drag.as_ref()?;
+            (d.active && (d.torn || d.moves_window)).then_some(*id)
+        });
+        let target = dragging.and_then(|from| {
+            let src = &self.windows[&from];
+            let (sx, sy) = screen_cursor(src.display.window.inner_position(), src.last_cursor_pos());
+            self.tab_strip_at(from, sx, sy).map(|(id, _)| id)
+        });
+        let mut redraw = Vec::new();
+        for (id, w) in self.windows.iter_mut() {
+            let hover = Some(*id) == target;
+            let source_hint = Some(*id) == dragging && target.is_some();
+            if w.workspace.peer_windows != peers
+                || w.workspace.drop_hover != hover
+                || w.workspace.tab_drag.drop_ready != source_hint
+            {
+                w.workspace.peer_windows = peers;
+                w.workspace.drop_hover = hover;
+                w.workspace.tab_drag.drop_ready = source_hint;
+                redraw.push(*id);
+            }
+        }
+        for id in redraw {
+            self.request_redraw_of(id);
+        }
+    }
+
     /// Drop `id` if its workspace no longer has any tab.
     fn close_if_empty(&mut self, id: WindowId) {
         if self.windows.get(&id).is_some_and(|w| w.workspace.tabs.is_empty()) {
@@ -696,6 +730,8 @@ impl ApplicationHandler<Event> for Processor {
                 WinitEvent::AboutToWait,
             );
         }
+
+        self.update_drop_targets();
 
         // Update the scheduler after event processing to ensure
         // the event loop deadline is as accurate as possible.
