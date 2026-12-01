@@ -35,6 +35,33 @@ pub struct RenderableContent<'a> {
     colors: &'a List,
     focused_match: Option<&'a Match>,
     size: &'a SizeInfo,
+    /// Terminal Look "Soft": calm app-chosen colors (truecolor and 256-color cells).
+    soft: bool,
+}
+
+/// Terminal Look "Soft" toggle for app-chosen colors (truecolor and the 256-color cube/ramp).
+/// ANSI 0-15 are softened in the palette itself; this covers colors a TUI picks directly.
+pub static SOFT_APP_COLORS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn soft_mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
+    let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Rgb::new(l(a.r, b.r), l(a.g, b.g), l(a.b, b.b))
+}
+
+fn soft_desat(c: Rgb, t: f32) -> Rgb {
+    let g = (0.299 * c.r as f32 + 0.587 * c.g as f32 + 0.114 * c.b as f32).round() as u8;
+    soft_mix(c, Rgb::new(g, g, g), t)
+}
+
+/// Softened app foreground: less saturated and a touch closer to the terminal background.
+pub fn soften_app_fg(c: Rgb, term_bg: Rgb) -> Rgb {
+    soft_mix(soft_desat(c, 0.2), term_bg, 0.07)
+}
+
+/// Softened app background: less saturated and pulled toward the terminal background, so
+/// bright blocks and highlights stop glaring.
+pub fn soften_app_bg(c: Rgb, term_bg: Rgb) -> Rgb {
+    soft_mix(soft_desat(c, 0.25), term_bg, 0.2)
 }
 
 impl<'a> RenderableContent<'a> {
@@ -84,6 +111,7 @@ impl<'a> RenderableContent<'a> {
             search,
             config,
             hint,
+            soft: SOFT_APP_COLORS.load(std::sync::atomic::Ordering::Relaxed),
         }
     }
 
@@ -329,6 +357,16 @@ impl RenderableCell {
 
     /// Get the RGB color from a cell's foreground color.
     fn compute_fg_rgb(content: &RenderableContent<'_>, fg: Color, flags: Flags) -> Rgb {
+        let rgb = Self::compute_fg_rgb_raw(content, fg, flags);
+        match fg {
+            Color::Spec(_) | Color::Indexed(16..) if content.soft => {
+                soften_app_fg(rgb, content.config.colors.primary.background)
+            },
+            _ => rgb,
+        }
+    }
+
+    fn compute_fg_rgb_raw(content: &RenderableContent<'_>, fg: Color, flags: Flags) -> Rgb {
         let config = &content.config;
         match fg {
             Color::Spec(rgb) => match flags & Flags::DIM {
@@ -377,9 +415,12 @@ impl RenderableCell {
     /// Get the RGB color from a cell's background color.
     #[inline]
     fn compute_bg_rgb(content: &RenderableContent<'_>, bg: Color) -> Rgb {
+        let term_bg = content.config.colors.primary.background;
         match bg {
+            Color::Spec(rgb) if content.soft => soften_app_bg(rgb.into(), term_bg),
             Color::Spec(rgb) => rgb.into(),
             Color::Named(ansi) => content.color(ansi as usize),
+            Color::Indexed(idx @ 16..) if content.soft => soften_app_bg(content.color(idx as usize), term_bg),
             Color::Indexed(idx) => content.color(idx as usize),
         }
     }

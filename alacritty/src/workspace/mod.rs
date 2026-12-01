@@ -714,8 +714,7 @@ impl Workspace {
             if profile.show_pane_headers { (ui_ch + 6.0).round().max(20.0) } else { 0.0 };
         let header_h = header_h + stop_queue::footer_height(ui_ch);
         let border = 1.0;
-        let pad_x = 6.0;
-        let pad_y = 4.0;
+        let (pad_x, pad_y) = profile.terminal_look.padding();
         let inner = PaneRect::new(
             0.0,
             0.0,
@@ -734,8 +733,7 @@ impl Workspace {
         let header_h = self.pane_header_height(ui_ch);
         let footer_h = stop_queue::footer_height(ui_ch);
         let border = 1.0;
-        let pad_x = 6.0;
-        let pad_y = 4.0;
+        let (pad_x, pad_y) = self.profile.terminal_look.padding();
         let x = (outer.x + border + pad_x).round();
         let y = (outer.y + border + header_h + pad_y).round();
         let w = (outer.width - 2.0 * (border + pad_x)).round().max(16.0);
@@ -1080,8 +1078,18 @@ impl Workspace {
                 self.profile_dirty = true;
                 true
             },
+            "custom:terminal_look" => {
+                self.profile.terminal_look = self.profile.terminal_look.next();
+                self.profile_dirty = true;
+                true
+            },
             "custom:ui_style" => {
                 self.profile.ui_style = self.profile.ui_style.next();
+                self.profile_dirty = true;
+                true
+            },
+            "custom:terminal_look" => {
+                self.profile.terminal_look = self.profile.terminal_look.next();
                 self.profile_dirty = true;
                 true
             },

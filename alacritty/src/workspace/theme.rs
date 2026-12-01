@@ -567,6 +567,66 @@ impl UiStyle {
     }
 }
 
+/// Terminal pane look (Settings "Terminal Look"). `Classic` is the original terminal;
+/// `Soft` (default) is easier on the eyes: off-white text, calmer and less saturated ANSI
+/// colors, muted truecolor output from TUIs like jcode, extra line spacing and roomier
+/// padding around the grid. The terminal background is kept so panes stay seamless.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum TerminalLook {
+    Classic,
+    #[default]
+    Soft,
+}
+
+impl TerminalLook {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Classic => Self::Soft,
+            Self::Soft => Self::Classic,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Classic => "Classic",
+            Self::Soft => "Soft",
+        }
+    }
+
+    /// Inner padding (x, y) between a pane's border and its terminal grid, in pixels.
+    pub fn padding(self) -> (f32, f32) {
+        match self {
+            Self::Classic => (6.0, 4.0),
+            Self::Soft => (14.0, 10.0),
+        }
+    }
+
+    /// Extra pixels of line height (glyphs stay vertically centered).
+    pub fn line_gap(self) -> i8 {
+        match self {
+            Self::Classic => 0,
+            Self::Soft => 2,
+        }
+    }
+}
+
+/// Calm terminal colors: off-white foreground, desaturated ANSI hues kept readable
+/// (WCAG >= 4.5 for colors, >= 3.5 for bright black), background untouched.
+pub fn soften_terminal(t: &mut crate::workspace::theme_custom::TermColors) {
+    let (Some(bg), Some(fg)) = (t.background, t.foreground) else { return };
+    let soft_fg = ensure_contrast(mix(fg, bg, 0.13), fg, &[bg], 8.0);
+    t.foreground = Some(soft_fg);
+    for (i, slot) in t.ansi.iter_mut().enumerate() {
+        let Some(c) = *slot else { continue };
+        *slot = Some(match i {
+            0 => c,
+            7 | 15 => ensure_contrast(mix(c, bg, 0.13), soft_fg, &[bg], 7.0),
+            8 => ensure_contrast(desaturate(c, 0.3), soft_fg, &[bg], 3.5),
+            _ => ensure_contrast(mix(desaturate(c, 0.25), bg, 0.06), soft_fg, &[bg], 4.5),
+        });
+    }
+}
+
 /// WCAG relative luminance.
 pub fn luminance(c: Rgb) -> f32 {
     let ch = |v: u8| {
@@ -749,6 +809,8 @@ pub struct StudioProfile {
     pub icons: crate::workspace::icons::IconStyle,
     /// Chrome style (Settings "UI Style"): Soft (default) or Classic.
     pub ui_style: UiStyle,
+    /// Terminal pane look (Settings "Terminal Look"): Soft (default) or Classic.
+    pub terminal_look: TerminalLook,
     /// Keyboard shortcut overrides: action id -> chords ("Ctrl+Shift+T"); empty = unbound.
     /// Actions not listed use their defaults (Settings "Keyboard Shortcuts").
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -793,6 +855,7 @@ impl Default for StudioProfile {
             last_effort: None,
             icons: crate::workspace::icons::IconStyle::Symbols,
             ui_style: UiStyle::default(),
+            terminal_look: TerminalLook::default(),
             keybinds: Default::default(),
             restore_workspace: true,
             auto_update: true,
@@ -906,8 +969,11 @@ impl StudioProfile {
         let pal = self.base_palette();
         config.window.opacity = Percentage::new(self.effective_opacity());
         config.window.blur = pal.style.window_blur;
-        Self::apply_style_colors(&pal, self.custom_def(), config);
+        Self::apply_style_colors(&pal, self.custom_def(), self.terminal_look, config);
         config.font = config.font.clone().with_size(crossfont::Size::new(self.terminal_pt()));
+        apply_line_gap(self.terminal_look.line_gap(), config);
+        crate::display::content::SOFT_APP_COLORS
+            .store(self.terminal_look == TerminalLook::Soft, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Window background opacity: the profile value, or the theme's glass level when the
@@ -925,13 +991,31 @@ impl StudioProfile {
     fn apply_style_colors(
         pal: &StudioPalette,
         custom: Option<&crate::workspace::theme_custom::ThemeDef>,
+        look: TerminalLook,
         config: &mut UiConfig,
     ) {
         use crate::workspace::theme_custom as tc;
         let term = custom.map_or_else(|| tc::TermColors::from_style(&pal.style), |d| d.term);
-        tc::apply_terminal(pal, &term, config);
+        let soft: &dyn Fn(&mut tc::TermColors) = &soften_terminal;
+        tc::apply_terminal_look(pal, &term, config, (look == TerminalLook::Soft).then_some(soft));
         tc::apply_font(custom.and_then(|d| d.font_family.as_deref()), config);
     }
+}
+
+/// Add `gap` px of line height on top of the user's `font.offset.y`, with half of it as
+/// glyph offset to keep text centered. The last applied result is remembered so a re-apply
+/// (or a fresh config from disk) never stacks the gap twice.
+fn apply_line_gap(gap: i8, config: &mut UiConfig) {
+    static APPLIED: std::sync::Mutex<Option<(i8, i8, i8)>> = std::sync::Mutex::new(None);
+    let mut applied = APPLIED.lock().unwrap_or_else(|e| e.into_inner());
+    let (oy, gy) = (config.font.offset.y, config.font.glyph_offset.y);
+    let (base_o, base_g) = match *applied {
+        Some((ro, rg, prev)) if ro == oy && rg == gy => (oy - prev, gy - prev / 2),
+        _ => (oy, gy),
+    };
+    config.font.offset.y = base_o.saturating_add(gap);
+    config.font.glyph_offset.y = base_g.saturating_add(gap / 2);
+    *applied = Some((config.font.offset.y, config.font.glyph_offset.y, gap));
 }
 
 #[cfg(test)]
@@ -962,6 +1046,43 @@ mod tests {
         assert!(text.contains("ui_style = \"Classic\""));
         p.ui_style = p.ui_style.next();
         assert_eq!(toml::from_str::<StudioProfile>(&toml::to_string_pretty(&p).unwrap()).unwrap().ui_style, UiStyle::Soft);
+    }
+
+    #[test]
+    fn terminal_look_soft_is_readable_and_classic_round_trips() {
+        assert_eq!(toml::from_str::<StudioProfile>("").unwrap().terminal_look, TerminalLook::Soft);
+        for t in StudioThemeId::ALL {
+            let mut p = StudioProfile::default();
+            p.set_builtin_theme(t);
+            let mut q = p.clone();
+            q.terminal_look = TerminalLook::Classic;
+
+            let mut cfg = UiConfig::default();
+            q.apply_to_ui_config(&mut cfg);
+            let orig = cfg.clone();
+            p.apply_to_ui_config(&mut cfg);
+            let c = &cfg.colors;
+            let bg = c.primary.background;
+            assert_eq!(bg, orig.colors.primary.background, "{t:?} bg kept");
+            assert!(contrast(c.primary.foreground, bg) >= 7.0, "{t:?}");
+            assert!(contrast(c.primary.foreground, bg) <= contrast(orig.colors.primary.foreground, bg) + 0.01);
+            for col in [c.normal.red, c.normal.green, c.normal.blue, c.bright.red, c.bright.cyan] {
+                assert!(contrast(col, bg) >= 4.5 - 0.01 || col == c.primary.foreground, "{t:?} {col:?}");
+            }
+            assert_eq!(cfg.font.offset.y, orig.font.offset.y + 2);
+            // Re-applying Soft is stable, and Classic restores everything exactly.
+            let soft = cfg.clone();
+            p.apply_to_ui_config(&mut cfg);
+            assert_eq!(cfg.colors.bright.red, soft.colors.bright.red);
+            assert_eq!(cfg.font.offset.y, soft.font.offset.y);
+            q.apply_to_ui_config(&mut cfg);
+            assert_eq!(cfg.colors.primary.foreground, orig.colors.primary.foreground, "{t:?}");
+            assert_eq!(cfg.colors.bright.red, orig.colors.bright.red, "{t:?}");
+            assert_eq!(cfg.colors.normal.magenta, orig.colors.normal.magenta, "{t:?}");
+            assert_eq!(cfg.font.offset.y, orig.font.offset.y);
+            assert_eq!(cfg.font.glyph_offset.y, orig.font.glyph_offset.y);
+        }
+        assert!(TerminalLook::Soft.padding().0 > TerminalLook::Classic.padding().0);
     }
 
     #[test]
@@ -1052,12 +1173,17 @@ mod tests {
         let stock_cursor = cfg.colors.cursor;
         let stock_bright = cfg.colors.bright.clone();
         for theme in [StudioThemeId::FrutigerAero, StudioThemeId::Aero] {
-            let glossy = StudioProfile { theme, ..Default::default() };
+            let glossy = StudioProfile { theme, terminal_look: TerminalLook::Classic, ..Default::default() };
             glossy.apply_to_ui_config(&mut cfg);
             assert_ne!(cfg.colors.cursor, stock_cursor);
             assert!(cfg.window.blur);
         }
         // Frutiger's bright colors were dropped when switching to Aero (which keeps stock).
+        assert_eq!(cfg.colors.bright, stock_bright);
+        // Soft look on top of glossy, then back to Classic, still restores stock.
+        StudioProfile { theme: StudioThemeId::FrutigerAero, ..Default::default() }.apply_to_ui_config(&mut cfg);
+        assert_ne!(cfg.colors.bright, stock_bright);
+        StudioProfile { terminal_look: TerminalLook::Classic, ..Default::default() }.apply_to_ui_config(&mut cfg);
         assert_eq!(cfg.colors.bright, stock_bright);
         StudioProfile::default().apply_to_ui_config(&mut cfg);
         assert_eq!(cfg.colors.cursor, stock_cursor);

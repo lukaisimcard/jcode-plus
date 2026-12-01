@@ -1497,6 +1497,86 @@ pub fn apply_terminal(pal: &StudioPalette, t: &TermColors, config: &mut UiConfig
     slot_cell(27, &mut c.search.focused_match.background, t.search_focused, f.background);
 }
 
+/// Originals of looked-at slots that came from the user's config or stock defaults, keyed by
+/// (slot id, transformed color), so switching the look back restores them exactly.
+fn look_src() -> MutexGuard<'static, HashMap<(u8, u32), Rgb>> {
+    static SRC: OnceLock<Mutex<HashMap<(u8, u32), Rgb>>> = OnceLock::new();
+    SRC.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Slots `apply_terminal` leaves to the user's config when the theme has no value:
+/// (slot id, field, stock default).
+fn config_slots(config: &mut UiConfig) -> [(u8, &mut Rgb, Rgb); 9] {
+    let (n, s) = (NormalColors::default(), BrightColors::default());
+    let c = &mut config.colors;
+    let b = &mut c.bright;
+    [
+        (5, &mut c.normal.magenta, n.magenta),
+        (8, &mut b.black, s.black),
+        (9, &mut b.red, s.red),
+        (10, &mut b.green, s.green),
+        (11, &mut b.yellow, s.yellow),
+        (12, &mut b.blue, s.blue),
+        (13, &mut b.magenta, s.magenta),
+        (14, &mut b.cyan, s.cyan),
+        (15, &mut b.white, s.white),
+    ]
+}
+
+/// `apply_terminal` with an optional look transform (Settings "Terminal Look") over the
+/// fully resolved foreground, background and 16 ANSI colors. `None` is the plain mapping.
+pub fn apply_terminal_look(
+    pal: &StudioPalette,
+    t: &TermColors,
+    config: &mut UiConfig,
+    look: Option<&dyn Fn(&mut TermColors)>,
+) {
+    // Undo the previous look on config-owned slots first.
+    {
+        let src = look_src();
+        for (id, field, _) in config_slots(config) {
+            if let Some(orig) = src.get(&(id, enc_rgb(*field))) {
+                *field = *orig;
+            }
+        }
+    }
+    let Some(look) = look else { return apply_terminal(pal, t, config) };
+
+    let mut r = *t;
+    r.background.get_or_insert(pal.pane_bg);
+    r.foreground.get_or_insert(pal.text_primary);
+    let from_pal =
+        [pal.pane_bg, pal.danger, pal.success, pal.warning, pal.accent, pal.pane_bg, pal.accent_alt, pal.text_primary];
+    for (i, c) in from_pal.into_iter().enumerate() {
+        if i != 5 {
+            r.ansi[i].get_or_insert(c);
+        }
+    }
+    let mut from_cfg = [false; 16];
+    {
+        let owned = owned();
+        for (id, field, stock) in config_slots(config) {
+            let i = id as usize;
+            if r.ansi[i].is_none() {
+                let v = if owned.contains(&(id, enc_rgb(*field))) { stock } else { *field };
+                r.ansi[i] = Some(v);
+                from_cfg[i] = true;
+            }
+        }
+    }
+    let before = r;
+    look(&mut r);
+    {
+        let mut src = look_src();
+        for i in (0..16).filter(|i| from_cfg[*i]) {
+            if let (Some(orig), Some(new)) = (before.ansi[i], r.ansi[i]) {
+                src.insert((i as u8, enc_rgb(new)), orig);
+            }
+        }
+    }
+    apply_terminal(pal, &r, config);
+}
+
 /// Apply (or undo) a theme's suggested font family.
 pub fn apply_font(family: Option<&str>, config: &mut UiConfig) {
     let mut fonts = OWNED_FONTS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
