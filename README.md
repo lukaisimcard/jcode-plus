@@ -20,7 +20,7 @@
 <p align="center">
   <a href="https://lukaisimcard.github.io/jcode-plus/"><b>Website</b></a> ·
   <a href="../../releases/latest"><b>Download</b></a> ·
-  <a href="#whats-new-in-103">What's new</a> ·
+  <a href="#whats-new-in-105">What's new</a> ·
   <a href="#features">Features</a> ·
   <a href="#screenshots">Screenshots</a> ·
   <a href="#install">Install</a> ·
@@ -37,6 +37,22 @@ and threads, model and effort pickers, inline images, voice prompting and a them
 rendered by Alacritty's OpenGL renderer. Every pane is a real terminal running the real `jcode`
 binary, so the agent works exactly as it does in your terminal. jcode+ just makes it easier to
 run several of them at once.
+
+## What's new in 1.0.5
+
+> [!NOTE]
+> **Harness view.** Any jcode pane can switch between the real jcode terminal and a clean,
+> native chat view with a composer. Press `Ctrl+Shift+H`, click the view pill in the status
+> bar or the button in the pane header. **Settings > jcode View** sets the default.
+
+jcode keeps running in the pane either way, so switching is instant and nothing is lost. The
+Harness view reads the session transcript jcode already writes (`~/.jcode/sessions`), shows
+your prompts as bubbles, keeps headings, lists and code blocks in replies, and puts each tool
+call on one line with its state. Sending from its composer types into the same jcode prompt,
+so a message sent mid-turn queues exactly like one typed in the terminal.
+
+1.0.5 also adds opt-in timing logs for bug reports about lag: set `JCODE_PLUS_PERF` to a file
+path.
 
 ## What's new in 1.0.3
 
@@ -71,6 +87,7 @@ the mouse wheel no longer type escape-code text into the prompt (1.0.1 and 1.0.2
 | Knowing when a turn ends | Keep watching the pane | Native notification, unread dot and a jump shortcut |
 | Copying code | Select text around gutters and line numbers | Copy any code block or diff raw with one click |
 | Prompting | Keyboard | Keyboard, or local Whisper dictation |
+| Reading a long turn | Scroll the TUI | Switch to the Harness chat view and back with `Ctrl+Shift+H` |
 
 ## Features
 
@@ -91,6 +108,7 @@ the mouse wheel no longer type escape-code text into the prompt (1.0.1 and 1.0.2
         <li>Sidebar with <b>Projects</b>, <b>Active</b> sessions from every window, <b>Threads</b> with LLM-summarised titles, <b>Recent</b> and <b>Usage</b>.</li>
         <li>Model and reasoning-effort pickers in the top bar, remembered per profile.</li>
         <li>A composer footer under each pane with <b>Stop</b> and <b>Queue / Send</b>, and the agent's busy state.</li>
+        <li><b>Harness view</b>: a T3 Code-style chat view of any jcode pane with its own composer. <code>Ctrl+Shift+H</code> switches back to the terminal.</li>
         <li>Finish notifications, an unread dot and a shortcut to jump to the agent that just finished.</li>
       </ul>
     </td>
@@ -200,6 +218,7 @@ Press `Ctrl+/` in the app for the full cheat sheet. The most used defaults:
 | Choose model / effort | `Ctrl+Shift+M` / `Ctrl+Shift+E` |
 | Stop response / queue message | `Ctrl+Shift+X` / `Ctrl+Shift+Q` |
 | Dictate a prompt | `Ctrl+Alt+D` |
+| Switch pane: terminal / Harness view | `Ctrl+Shift+H` |
 | Copy last code block / pick one | `Ctrl+Alt+Y` / `Ctrl+Shift+P` |
 | Copy inline image | `Ctrl+Shift+Y` |
 | Jump to the last finished agent | `Ctrl+Alt+J` |
@@ -242,12 +261,16 @@ Installed copies keep these in `%APPDATA%\jcode+` on Windows and `~/.config/jcod
 `.jcode-plus` next to the executable. A source checkout keeps them in the repository's
 `.jcode-plus\`.
 
-Set `JCODE_PLUS_SHELL_ONLY=1` to open plain shells instead of jcode.
+Set `JCODE_PLUS_SHELL_ONLY=1` to open plain shells instead of jcode. Set
+`JCODE_PLUS_PERF=<file>` to log frame and pane drawing times (count, average, p95, max) every
+two seconds.
 
 ## Release history
 
 | Version | Highlights |
 | --- | --- |
+| **1.0.5** | **Harness view.** A native chat view of any jcode pane with a composer, switchable with the terminal (`Ctrl+Shift+H`, status bar pill, pane header, Settings default). Opt-in `JCODE_PLUS_PERF` timing logs. |
+| **1.0.4** | **Per-pane terminal replies (Windows).** `[43;17R` no longer appears in the prompt with several panes open. Soft / Classic look, sidebar HISTORY, a more thorough Stop and smoother wheel scrolling. |
 | **1.0.3** | **Prompt box fix (Windows).** Random text from agent commands (`[40;5R`, `]11;rgb:…`) no longer shows up in the jcode prompt, and stray Esc no longer cancels turns. jcode+ starts jcode's shared server on a hidden console. |
 | **1.0.2** | **Input fix (Windows).** Switching focus or scrolling quickly no longer types `[I[O`, `[5~` or `[6~` into the prompt or fires a stray Esc. Every key and focus event now reaches jcode intact. |
 | **1.0.1** | **Scrolling fix (Windows).** The mouse wheel over jcode no longer types `[B[B[B` or `6~` into the prompt, and always scrolls the transcript instead of stepping through prompt history. |
@@ -271,7 +294,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build-release.ps1 -Toolchain ms
 powershell -ExecutionPolicy Bypass -File scripts\build-release.ps1 -Toolchain gnu -Out dist
 
 # Release artifacts: portable zip + installer (needs Inno Setup 6 for the installer)
-powershell -ExecutionPolicy Bypass -File scripts\package.ps1 -Version 1.0.3
+powershell -ExecutionPolicy Bypass -File scripts\package.ps1 -Version 1.0.5
 
 # Tests
 cargo test -p alacritty --bin jcode-plus
@@ -284,7 +307,7 @@ libxcb-xfixes0-dev libxkbcommon-dev`, macOS needs the Xcode command line tools):
 cargo build --release -p alacritty --bin jcode-plus   # target/release/jcode-plus
 
 # Release artifacts: .deb + portable tarball on Linux, universal .dmg + app zip on macOS
-scripts/package-unix.sh 1.0.3
+scripts/package-unix.sh 1.0.5
 ```
 
 ## Contributing
