@@ -1,0 +1,555 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>jcode+ · The desktop workspace for the jcode coding agent</title>
+<meta name="description" content="jcode+ runs several jcode coding agents side by side in tabs and split panes, with a sessions sidebar, inline Mermaid diagrams, live usage limits and local voice prompting. Free for Windows, macOS and Linux.">
+<meta property="og:title" content="jcode+ · The desktop workspace for jcode">
+<meta property="og:description" content="Tabs, split panes, sessions sidebar, inline diagrams, live usage limits and local voice prompting for the jcode coding agent.">
+<meta property="og:image" content="https://raw.githubusercontent.com/lukaisimcard/jcode-plus/main/docs/screenshots/hero.png">
+<meta property="og:type" content="website">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0b0b10">
+<link rel="icon" type="image/png" href="assets/logo.png">
+<style>
+  :root {
+    --bg: #09090d;
+    --bg-2: #101016;
+    --card: #14141b;
+    --line: #23232e;
+    --text: #ececf1;
+    --muted: #9b9bab;
+    --faint: #6b6b7b;
+    --accent: #8b5cf6;
+    --accent-2: #a78bfa;
+    --green: #4ade80;
+    --radius: 14px;
+    --mono: ui-monospace, "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+    --sans: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text); font-family: var(--sans);
+    font-size: 16px; line-height: 1.6; -webkit-font-smoothing: antialiased;
+  }
+  a { color: inherit; text-decoration: none; }
+  code, kbd { font-family: var(--mono); font-size: .88em; }
+  code { background: #1c1c26; border: 1px solid var(--line); padding: .1em .4em; border-radius: 6px; }
+  kbd {
+    background: #1c1c26; border: 1px solid #33334a; border-bottom-width: 2px;
+    padding: .1em .45em; border-radius: 6px; white-space: nowrap;
+  }
+  .wrap { max-width: 1160px; margin: 0 auto; padding: 0 24px; }
+
+  /* Nav */
+  nav {
+    position: sticky; top: 0; z-index: 10; backdrop-filter: blur(12px);
+    background: rgba(9, 9, 13, .78); border-bottom: 1px solid var(--line);
+  }
+  nav .wrap { display: flex; align-items: center; gap: 28px; height: 62px; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; }
+  .brand img { width: 28px; height: 28px; border-radius: 7px; }
+  nav .links { display: flex; gap: 22px; margin-left: auto; font-size: 14px; color: var(--muted); }
+  nav .links a:hover { color: var(--text); }
+  nav .gh {
+    display: inline-flex; align-items: center; gap: 8px; font-size: 14px; padding: 7px 14px;
+    border: 1px solid var(--line); border-radius: 9px; color: var(--text);
+  }
+  nav .gh:hover { border-color: #3a3a4d; }
+
+  /* Hero */
+  .hero { position: relative; padding: 88px 0 40px; text-align: center; overflow: hidden; }
+  .hero::before {
+    content: ""; position: absolute; inset: -200px 0 auto; height: 620px; z-index: -1;
+    background: radial-gradient(600px 300px at 50% 40%, rgba(139, 92, 246, .28), transparent 70%);
+  }
+  .pill {
+    display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--accent-2);
+    border: 1px solid rgba(139, 92, 246, .4); background: rgba(139, 92, 246, .08);
+    padding: 5px 14px; border-radius: 999px;
+  }
+  .pill .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); box-shadow: 0 0 10px var(--green); }
+  h1 {
+    font-size: clamp(40px, 6.2vw, 72px); line-height: 1.05; letter-spacing: -.035em;
+    margin: 22px auto 18px; max-width: 1060px; font-weight: 800;
+  }
+  h1 .grad {
+    background: linear-gradient(90deg, #c4b5fd, #8b5cf6 55%, #6d28d9);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .lede { font-size: clamp(17px, 2vw, 20px); color: var(--muted); max-width: 720px; margin: 0 auto 34px; }
+  .ctas { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; }
+  .btn {
+    display: inline-flex; align-items: center; gap: 10px; padding: 13px 22px; border-radius: 11px;
+    font-weight: 600; font-size: 15px; border: 1px solid var(--line); transition: .15s ease;
+  }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; box-shadow: 0 8px 30px rgba(139, 92, 246, .35); }
+  .btn.primary:hover { background: #7c4ff0; transform: translateY(-1px); }
+  .btn.ghost:hover { border-color: #3a3a4d; background: var(--bg-2); }
+  .btn small { font-weight: 500; opacity: .8; }
+  .meta { margin-top: 16px; font-size: 13px; color: var(--faint); }
+  .meta a { color: var(--muted); text-decoration: underline; text-underline-offset: 3px; }
+
+  .shot {
+    margin: 56px auto 0; max-width: 1120px; border-radius: 14px; overflow: hidden;
+    border: 1px solid #2c2c3a; background: #0d0d12;
+    box-shadow: 0 40px 120px rgba(0, 0, 0, .65), 0 0 0 1px rgba(139, 92, 246, .08);
+  }
+  .shot .bar { display: flex; gap: 7px; padding: 11px 14px; border-bottom: 1px solid var(--line); background: #111118; }
+  .shot .bar i { width: 11px; height: 11px; border-radius: 50%; background: #2e2e3c; }
+  .shot img { display: block; width: 100%; height: auto; }
+
+  /* Sections */
+  section { padding: 96px 0; }
+  .eyebrow { color: var(--accent-2); font-size: 13px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; }
+  h2 { font-size: clamp(30px, 4vw, 44px); letter-spacing: -.025em; line-height: 1.15; margin: 10px 0 14px; }
+  .sub { color: var(--muted); max-width: 680px; font-size: 17px; margin: 0; }
+  .center { text-align: center; }
+  .center .sub { margin: 0 auto; }
+
+  /* What's new */
+  .new {
+    display: grid; grid-template-columns: 1.15fr 1fr; gap: 28px; margin-top: 44px;
+  }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 28px; }
+  .card h3 { margin: 0 0 10px; font-size: 20px; letter-spacing: -.01em; }
+  .card p { color: var(--muted); margin: 0 0 12px; }
+  .card p:last-child { margin-bottom: 0; }
+  .tag {
+    display: inline-block; font-size: 12px; font-weight: 600; padding: 3px 10px; border-radius: 999px;
+    background: rgba(74, 222, 128, .1); color: var(--green); border: 1px solid rgba(74, 222, 128, .3); margin-bottom: 14px;
+  }
+  .compare { display: grid; gap: 12px; }
+  .term {
+    font-family: var(--mono); font-size: 13.5px; background: #0b0b10; border: 1px solid var(--line);
+    border-radius: 10px; padding: 14px 16px; color: #d4d4dc;
+  }
+  .term .label { font-family: var(--sans); font-size: 12px; font-weight: 600; margin-bottom: 8px; display: block; }
+  .term.before .label { color: #f87171; }
+  .term.after .label { color: var(--green); }
+  .term .junk { color: #f87171; background: rgba(248, 113, 113, .12); border-radius: 3px; }
+  .term .caret { display: inline-block; width: 8px; height: 15px; background: var(--accent-2); vertical-align: -2px; animation: blink 1.1s steps(1) infinite; }
+  @keyframes blink { 50% { opacity: 0; } }
+  .note {
+    margin-top: 14px; font-size: 14px; color: var(--muted); border-left: 3px solid var(--accent);
+    padding: 8px 14px; background: rgba(139, 92, 246, .06); border-radius: 0 8px 8px 0;
+  }
+
+  /* Features */
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; margin-top: 48px; }
+  .feat { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 26px; transition: .2s ease; }
+  .feat:hover { border-color: #34344a; transform: translateY(-2px); }
+  .feat .ic {
+    width: 40px; height: 40px; border-radius: 10px; display: grid; place-items: center; margin-bottom: 16px;
+    background: rgba(139, 92, 246, .12); border: 1px solid rgba(139, 92, 246, .3); color: var(--accent-2);
+  }
+  .feat .ic svg { width: 20px; height: 20px; }
+  .feat h3 { margin: 0 0 8px; font-size: 17px; }
+  .feat p { margin: 0; color: var(--muted); font-size: 15px; }
+
+  /* Comparison table */
+  .table { margin-top: 44px; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+  table { width: 100%; border-collapse: collapse; font-size: 15px; }
+  th, td { text-align: left; padding: 15px 20px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  tr:last-child td { border-bottom: 0; }
+  thead th { background: var(--bg-2); font-size: 13px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .06em; }
+  td:first-child { font-weight: 600; width: 24%; }
+  td:nth-child(2) { color: var(--faint); width: 30%; }
+  td:nth-child(3) { color: var(--text); }
+  td:nth-child(3)::before { content: "✓"; color: var(--green); margin-right: 8px; font-weight: 700; }
+
+  /* Gallery */
+  .gallery { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; margin-top: 48px; align-items: start; }
+  figure { margin: 0; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+  figure img { display: block; width: 100%; height: auto; border-bottom: 1px solid var(--line); cursor: zoom-in; }
+  figure.diff img { background: #0b0b10; padding: 26px; }
+  figcaption { padding: 16px 20px; color: var(--muted); font-size: 14.5px; }
+  figcaption b { color: var(--text); }
+
+  /* Install */
+  .steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; margin-top: 44px; }
+  .step .n {
+    width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; font-size: 14px;
+    background: var(--accent); color: #fff; margin-bottom: 14px;
+  }
+  .downloads { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; margin-top: 18px; }
+  .dl h3 { display: flex; align-items: center; gap: 10px; }
+  .dl ul { list-style: none; padding: 0; margin: 14px 0 0; display: grid; gap: 8px; }
+  .dl li a {
+    display: flex; justify-content: space-between; gap: 10px; padding: 10px 14px; border-radius: 9px;
+    background: #0f0f15; border: 1px solid var(--line); font-size: 14px;
+  }
+  .dl li a:hover { border-color: var(--accent); }
+  .dl li a span { color: var(--faint); font-size: 13px; white-space: nowrap; }
+  .dl .req { font-size: 13px; color: var(--faint); margin-top: 12px; }
+
+  /* Shortcuts */
+  .keys { display: grid; grid-template-columns: repeat(2, 1fr); gap: 0 40px; margin-top: 40px; }
+  .key { display: flex; justify-content: space-between; gap: 16px; padding: 13px 0; border-bottom: 1px solid var(--line); font-size: 15px; }
+  .key span:first-child { color: var(--muted); }
+
+  /* Timeline */
+  .timeline { margin-top: 44px; border-left: 2px solid var(--line); padding-left: 28px; display: grid; gap: 26px; }
+  .rel { position: relative; }
+  .rel::before {
+    content: ""; position: absolute; left: -36px; top: 6px; width: 14px; height: 14px; border-radius: 50%;
+    background: var(--bg); border: 2px solid #3a3a4d;
+  }
+  .rel.latest::before { border-color: var(--accent); background: var(--accent); box-shadow: 0 0 14px rgba(139, 92, 246, .7); }
+  .rel h3 { margin: 0 0 4px; font-size: 17px; display: flex; align-items: center; gap: 10px; }
+  .rel h3 .v { font-family: var(--mono); color: var(--accent-2); font-size: 15px; }
+  .rel p { margin: 0; color: var(--muted); max-width: 780px; }
+
+  /* CTA + footer */
+  .final { text-align: center; background: linear-gradient(180deg, transparent, rgba(139, 92, 246, .08)); border-top: 1px solid var(--line); }
+  footer { border-top: 1px solid var(--line); padding: 40px 0 56px; color: var(--faint); font-size: 14px; }
+  footer .wrap { display: grid; grid-template-columns: 1.4fr 1fr 1fr; gap: 30px; }
+  footer h4 { color: var(--text); font-size: 14px; margin: 0 0 12px; }
+  footer ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
+  footer a:hover { color: var(--text); }
+
+  /* Lightbox */
+  .lightbox { position: fixed; inset: 0; background: rgba(0, 0, 0, .88); display: none; place-items: center; z-index: 50; cursor: zoom-out; padding: 30px; }
+  .lightbox.open { display: grid; }
+  .lightbox img { max-width: 100%; max-height: 100%; border-radius: 10px; border: 1px solid #2c2c3a; }
+
+  @media (max-width: 900px) {
+    nav .links { display: none; }
+    nav .gh { margin-left: auto; }
+    .new, .gallery, .keys { grid-template-columns: 1fr; }
+    .grid, .steps, .downloads { grid-template-columns: 1fr; }
+    footer .wrap { grid-template-columns: 1fr; }
+    td:first-child { width: auto; }
+  }
+</style>
+</head>
+<body>
+
+<nav>
+  <div class="wrap">
+    <a class="brand" href="#"><img src="assets/logo.png" alt="">jcode+</a>
+    <div class="links">
+      <a href="#whats-new">What's new</a>
+      <a href="#features">Features</a>
+      <a href="#screenshots">Screenshots</a>
+      <a href="#download">Download</a>
+      <a href="#releases">Releases</a>
+    </div>
+    <a class="gh" href="https://github.com/lukaisimcard/jcode-plus">
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      GitHub
+    </a>
+  </div>
+</nav>
+
+<header class="hero">
+  <div class="wrap">
+    <a class="pill" href="#whats-new"><span class="dot"></span><span id="pill-text">jcode+ 1.0.3 is out: no more random text in the prompt</span></a>
+    <h1>The desktop workspace for <span class="grad">jcode</span></h1>
+    <p class="lede">Run several jcode coding agents side by side in tabs and split panes, with a sessions sidebar, inline Mermaid diagrams, live usage limits and local voice prompting. Everything is drawn on the GPU.</p>
+    <div class="ctas">
+      <a class="btn primary" id="dl-primary" href="https://github.com/lukaisimcard/jcode-plus/releases/latest">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0l-5-5m5 5l5-5M4 21h16"/></svg>
+        <span id="dl-label">Download jcode+</span> <small id="dl-version"></small>
+      </a>
+      <a class="btn ghost" href="https://github.com/lukaisimcard/jcode-plus">View on GitHub</a>
+    </div>
+    <p class="meta">Free and open source · Windows, macOS and Linux · <a href="#download">All downloads</a></p>
+
+    <div class="shot">
+      <div class="bar"><i></i><i></i><i></i></div>
+      <img src="screenshots/hero.png" alt="jcode+ running two jcode agents side by side: a codebase tour with an inline Mermaid diagram and a code change with its diff, next to the projects, threads and usage sidebar" width="1584" height="952">
+    </div>
+  </div>
+</header>
+
+<section id="whats-new">
+  <div class="wrap">
+    <div class="eyebrow">What's new in 1.0.3</div>
+    <h2>The prompt box stays yours</h2>
+    <p class="sub">On Windows, text like <code>[40;5R</code> or <code>]11;rgb:…</code> could appear in the jcode prompt on its own while an agent was working, and a stray Esc could cancel the turn. 1.0.3 fixes it at the source.</p>
+
+    <div class="new">
+      <div class="card">
+        <span class="tag">Fixed · Windows</span>
+        <h3>Agent commands no longer type into your prompt</h3>
+        <p>jcode runs one shared background server, and every command the agent runs (cmd, PowerShell, git, build tools) runs under it. The first jcode pane used to start that server on its own console, so those commands shared the pane's terminal. Their terminal queries were answered into the prompt box, and their console reads could swallow your typing.</p>
+        <p>jcode+ now starts the server itself on a hidden console before any pane opens. Agent commands stay off your panes, whatever jcode version you have installed.</p>
+        <div class="note">Upgrading with a jcode server already running? Run <code>jcode server stop</code> once (or restart your PC). The next server then starts on the hidden console.</div>
+      </div>
+      <div class="compare">
+        <div class="term before">
+          <span class="label">Before 1.0.3</span>
+          2&gt; fix the failing test in checker.ts<span class="junk">[40;5R]11;rgb:0b0b/0b0b/1010^G</span>
+        </div>
+        <div class="term after">
+          <span class="label">With 1.0.3</span>
+          2&gt; fix the failing test in checker.ts<span class="caret"></span>
+        </div>
+        <div class="card">
+          <h3>Also in the 1.0.x line</h3>
+          <p><b style="color:var(--text)">1.0.2</b>: switching focus or scrolling quickly no longer types <code>[I[O</code> or <code>[5~</code> into the prompt.</p>
+          <p><b style="color:var(--text)">1.0.1</b>: the mouse wheel always scrolls the transcript instead of typing <code>[B[B[B</code>.</p>
+          <p><b style="color:var(--text)">1.0.0</b>: the ACTIVE sidebar lists sessions from every window, with Stop and Resume.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="features" style="background:var(--bg-2);border-top:1px solid var(--line);border-bottom:1px solid var(--line)">
+  <div class="wrap center">
+    <div class="eyebrow">Features</div>
+    <h2>Everything around the agent, none of it in the way</h2>
+    <p class="sub">Every pane is a real terminal running the real <code>jcode</code> binary, so the agent works exactly as it does in your terminal. jcode+ adds the workspace around it.</p>
+  </div>
+  <div class="wrap">
+    <div class="grid">
+      <div class="feat">
+        <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16M3 9h18"/></svg></div>
+        <h3>Tabs and split panes</h3>
+        <p>Drag tabs to reorder them, tear one off into its own window, split panes either way and swap them with the arrow keys.</p>
+      </div>
+      <div class="feat">
+        <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h10M4 18h7"/></svg></div>
+        <h3>Sessions sidebar</h3>
+        <p>Projects, active sessions from every window, LLM-summarised thread titles and recent sessions, each one click away.</p>
+      </div>
+      <div class="feat">
+        <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V10M18 20V4M6 20v-4"/></svg></div>
+        <h3>Live usage limits</h3>
+        <p>Rate limits and reset countdowns for every connected account, colour-coded so you can see what's nearly used up.</p>
+      </div>
+      <div class="feat">
+        <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="5" rx="1"/><rect x="14" y="16" width="7" height="5" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><path d="M6.5 8v4.5h11V16M17.5 8v4.5"/></svg></div>
+        <h3>Inline diagrams and images</h3>
+        <p>jcode's Mermaid diagrams and images render right in the transcript through the Kitty graphics protocol, Windows included.</p>
+      </div>
+      <div class="feat">
+        <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0014 0M12 17v4"/></svg></div>
+        <h3>Local voice prompting</h3>
+        <p>Press <kbd>Ctrl+Alt+D</kbd> and talk. Whisper transcribes on your machine, so audio never leaves it.</p>
+      </div>
+      <div class="feat">
+        <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 00-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 01-3.4 0"/></svg></div>
+        <h3>Finish notifications</h3>
+        <p>When an agent you aren't watching finishes, you get a native notification, an unread dot and a shortcut to jump straight to it.</p>
+      </div>
+      <div class="feat">
+        <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M4 16V5a2 2 0 012-2h11"/></svg></div>
+        <h3>Copy code raw</h3>
+        <p>Copy any code block or diff with one click, without gutters or line numbers, or pick one from a list with <kbd>Ctrl+Shift+P</kbd>.</p>
+      </div>
+      <div class="feat">
+        <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 000 18z" fill="currentColor"/></svg></div>
+        <h3>Themes and Theme Studio</h3>
+        <p>Nine built-in themes, plus a studio to make your own with a live preview, import, export and share codes.</p>
+      </div>
+      <div class="feat">
+        <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 11-3-6.7L21 8M21 3v5h-5"/></svg></div>
+        <h3>Updates and restore</h3>
+        <p>Updates download in the background and are checked with SHA-256. After the restart, your workspace comes back exactly as you left it.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="why">
+  <div class="wrap center">
+    <div class="eyebrow">Why jcode+</div>
+    <h2>The same agent, a better place to run it</h2>
+  </div>
+  <div class="wrap">
+    <div class="table">
+      <table>
+        <thead><tr><th></th><th>jcode in a terminal</th><th>jcode in jcode+</th></tr></thead>
+        <tbody>
+          <tr><td>Several agents at once</td><td>One per terminal window</td><td>Tabs, split panes and tear-off windows, every session in the sidebar</td></tr>
+          <tr><td>Sessions</td><td>Look up the thread ID by hand</td><td>Projects, summarised threads and recent sessions, one click to resume</td></tr>
+          <tr><td>Usage limits</td><td>Run <code>jcode usage</code></td><td>Live limits and reset countdowns for every account</td></tr>
+          <tr><td>Images and diagrams</td><td>Only in Kitty-protocol terminals</td><td>Rendered inline on every platform, including Windows</td></tr>
+          <tr><td>When a turn ends</td><td>Keep watching the pane</td><td>Native notification, unread dot and a jump shortcut</td></tr>
+          <tr><td>Copying code</td><td>Select around gutters and line numbers</td><td>Copy any block or diff raw with one click</td></tr>
+          <tr><td>Prompting</td><td>Keyboard</td><td>Keyboard, or local Whisper dictation</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section id="screenshots" style="padding-top:0">
+  <div class="wrap center">
+    <div class="eyebrow">Screenshots</div>
+    <h2>A closer look</h2>
+  </div>
+  <div class="wrap">
+    <div class="gallery">
+      <figure><img src="screenshots/settings.png" alt="Settings view with theme, zoom, layout, workspace and voice options" loading="lazy"><figcaption><b>Settings.</b> Every option is in one list. Click or press Enter to cycle through the choices.</figcaption></figure>
+      <figure><img src="screenshots/theme-studio.png" alt="Theme Studio listing nine built-in themes with their palettes" loading="lazy"><figcaption><b>Theme Studio.</b> Nine built-in themes, plus your own themes and share codes.</figcaption></figure>
+      <figure class="diff"><img src="screenshots/diff.png" alt="A jcode diff rendered in a pane" loading="lazy"><figcaption><b>Diffs and code blocks.</b> Copy any of them raw with one click or <kbd>Ctrl+Shift+P</kbd>.</figcaption></figure>
+      <figure><img src="screenshots/hero.png" alt="Two agents side by side with an inline Mermaid diagram" loading="lazy"><figcaption><b>Two agents, one window.</b> A codebase tour with an inline Mermaid diagram next to a code change and its diff.</figcaption></figure>
+    </div>
+  </div>
+</section>
+
+<section id="download" style="background:var(--bg-2);border-top:1px solid var(--line);border-bottom:1px solid var(--line)">
+  <div class="wrap center">
+    <div class="eyebrow">Download</div>
+    <h2>Up and running in a minute</h2>
+  </div>
+  <div class="wrap">
+    <div class="steps">
+      <div class="card step"><div class="n">1</div><h3>Install jcode</h3><p>Get <a href="https://github.com/1jehuang/jcode" style="color:var(--accent-2)">jcode</a> and make sure <code>jcode</code> is on your <code>PATH</code>.</p></div>
+      <div class="card step"><div class="n">2</div><h3>Install jcode+</h3><p>Pick your platform below. The builds aren't signed yet, so allow the first launch in SmartScreen or Gatekeeper.</p></div>
+      <div class="card step"><div class="n">3</div><h3>Open a project</h3><p>Every new tab starts jcode. Split with <kbd>Ctrl+Shift+\</kbd> and run another agent beside it.</p></div>
+    </div>
+    <div class="downloads">
+      <div class="card dl">
+        <h3>Windows</h3>
+        <ul>
+          <li><a data-asset="setup-x64.exe" href="https://github.com/lukaisimcard/jcode-plus/releases/latest">Installer <span>.exe</span></a></li>
+          <li><a data-asset="windows-x64-portable.zip" href="https://github.com/lukaisimcard/jcode-plus/releases/latest">Portable <span>.zip</span></a></li>
+        </ul>
+        <p class="req">Windows 10 1809 or newer, x64. No admin rights needed.</p>
+      </div>
+      <div class="card dl">
+        <h3>macOS</h3>
+        <ul>
+          <li><a data-asset="macos-universal.dmg" href="https://github.com/lukaisimcard/jcode-plus/releases/latest">Disk image <span>.dmg</span></a></li>
+          <li><a data-asset="macos-universal.zip" href="https://github.com/lukaisimcard/jcode-plus/releases/latest">App only <span>.zip</span></a></li>
+        </ul>
+        <p class="req">macOS 11 or newer. Universal build for Apple silicon and Intel.</p>
+      </div>
+      <div class="card dl">
+        <h3>Linux</h3>
+        <ul>
+          <li><a data-asset="_amd64.deb" href="https://github.com/lukaisimcard/jcode-plus/releases/latest">Debian / Ubuntu x64 <span>.deb</span></a></li>
+          <li><a data-asset="_arm64.deb" href="https://github.com/lukaisimcard/jcode-plus/releases/latest">Debian / Ubuntu arm64 <span>.deb</span></a></li>
+          <li><a data-asset="linux-x64.tar.gz" href="https://github.com/lukaisimcard/jcode-plus/releases/latest">Portable x64 <span>.tar.gz</span></a></li>
+          <li><a data-asset="linux-arm64.tar.gz" href="https://github.com/lukaisimcard/jcode-plus/releases/latest">Portable arm64 <span>.tar.gz</span></a></li>
+        </ul>
+        <p class="req">X11 or Wayland. Needs OpenGL 3.3.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="shortcuts">
+  <div class="wrap center">
+    <div class="eyebrow">Keyboard first</div>
+    <h2>Shortcuts you'll use every day</h2>
+    <p class="sub">Press <kbd>Ctrl+/</kbd> in the app for the full cheat sheet. Every shortcut can be rebound in Settings.</p>
+  </div>
+  <div class="wrap">
+    <div class="keys">
+      <div class="key"><span>New tab / close pane</span><span><kbd>Ctrl+Shift+T</kbd> <kbd>Ctrl+Shift+W</kbd></span></div>
+      <div class="key"><span>Split right / down</span><span><kbd>Ctrl+Shift+\</kbd> <kbd>Ctrl+Shift+-</kbd></span></div>
+      <div class="key"><span>Move focus between panes</span><span><kbd>Ctrl+Shift+Arrows</kbd></span></div>
+      <div class="key"><span>Pop pane out to a window</span><span><kbd>Ctrl+Shift+D</kbd></span></div>
+      <div class="key"><span>Choose model / effort</span><span><kbd>Ctrl+Shift+M</kbd> <kbd>Ctrl+Shift+E</kbd></span></div>
+      <div class="key"><span>Stop response / queue message</span><span><kbd>Ctrl+Shift+X</kbd> <kbd>Ctrl+Shift+Q</kbd></span></div>
+      <div class="key"><span>Dictate a prompt</span><span><kbd>Ctrl+Alt+D</kbd></span></div>
+      <div class="key"><span>Jump to the last finished agent</span><span><kbd>Ctrl+Alt+J</kbd></span></div>
+      <div class="key"><span>Copy last code block / pick one</span><span><kbd>Ctrl+Alt+Y</kbd> <kbd>Ctrl+Shift+P</kbd></span></div>
+      <div class="key"><span>Settings</span><span><kbd>Ctrl+,</kbd></span></div>
+    </div>
+  </div>
+</section>
+
+<section id="releases" style="padding-top:0">
+  <div class="wrap">
+    <div class="eyebrow">Release history</div>
+    <h2>Shipped so far</h2>
+    <div class="timeline">
+      <div class="rel latest"><h3><span class="v">1.0.3</span> Prompt box fix <span class="tag" style="margin:0">Latest</span></h3><p>Text from agent commands (<code>[40;5R</code>, <code>]11;rgb:…</code>) no longer shows up in the jcode prompt on Windows, and stray Esc no longer cancels turns. jcode+ starts jcode's server on a hidden console.</p></div>
+      <div class="rel"><h3><span class="v">1.0.2</span> Input fix</h3><p>Switching focus or scrolling quickly no longer types <code>[I[O</code>, <code>[5~</code> or <code>[6~</code> into the prompt. Every key and focus event reaches jcode intact.</p></div>
+      <div class="rel"><h3><span class="v">1.0.1</span> Scrolling fix</h3><p>The mouse wheel over jcode always scrolls the transcript, never types <code>[B[B[B</code> or steps through prompt history.</p></div>
+      <div class="rel"><h3><span class="v">1.0.0</span> ACTIVE sessions in every window</h3><p>The sidebar lists the jcode sessions of every jcode+ window. Click to jump to one, or Stop / Resume it from anywhere.</p></div>
+      <div class="rel"><h3><span class="v">0.1.2</span> Automatic updates</h3><p>Background checks, SHA-256 verified downloads and a Restart to update pill that brings your workspace back.</p></div>
+      <div class="rel"><h3><span class="v">0.1.1</span> macOS and Linux</h3><p>Universal macOS build, Debian packages and Linux tarballs, plus per-session status with Stop / Resume.</p></div>
+      <div class="rel"><h3><span class="v">0.1.0</span> First public release</h3><p>Tabs, splits, the sidebar, inline images, Whisper voice prompting, Theme Studio, an installer and a portable zip.</p></div>
+    </div>
+    <p style="margin-top:28px"><a class="btn ghost" href="https://github.com/lukaisimcard/jcode-plus/releases">All release notes</a></p>
+  </div>
+</section>
+
+<section class="final">
+  <div class="wrap">
+    <h2>Give your agents a proper workspace</h2>
+    <p class="sub" style="margin:0 auto 30px">Free, open source and built on Alacritty.</p>
+    <div class="ctas">
+      <a class="btn primary" href="#download">Download jcode+</a>
+      <a class="btn ghost" href="https://github.com/lukaisimcard/jcode-plus">Star on GitHub</a>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <div>
+      <a class="brand" href="#"><img src="assets/logo.png" alt="">jcode+</a>
+      <p style="margin:12px 0 0;max-width:420px">An independent project, not affiliated with or endorsed by the Alacritty or jcode maintainers. Released under the Apache License 2.0.</p>
+    </div>
+    <div>
+      <h4>Project</h4>
+      <ul>
+        <li><a href="https://github.com/lukaisimcard/jcode-plus">Source code</a></li>
+        <li><a href="https://github.com/lukaisimcard/jcode-plus/releases">Releases</a></li>
+        <li><a href="https://github.com/lukaisimcard/jcode-plus/issues">Report an issue</a></li>
+        <li><a href="https://github.com/lukaisimcard/jcode-plus#readme">Documentation</a></li>
+      </ul>
+    </div>
+    <div>
+      <h4>Built on</h4>
+      <ul>
+        <li><a href="https://github.com/1jehuang/jcode">jcode</a></li>
+        <li><a href="https://github.com/alacritty/alacritty">Alacritty</a></li>
+        <li><a href="https://github.com/microsoft/terminal">Windows Terminal ConPTY</a></li>
+        <li><a href="https://github.com/ggml-org/whisper.cpp">whisper.cpp</a></li>
+      </ul>
+    </div>
+  </div>
+</footer>
+
+<div class="lightbox" id="lightbox"><img alt=""></div>
+
+<script>
+  // Point the download buttons at the latest release's files and match the visitor's OS.
+  (function () {
+    var os = /Mac/i.test(navigator.platform) ? 'mac' : /Linux/i.test(navigator.platform) ? 'linux' : 'win';
+    var primary = { win: ['setup-x64.exe', 'for Windows'], mac: ['macos-universal.dmg', 'for macOS'], linux: ['linux-x64.tar.gz', 'for Linux'] }[os];
+    document.getElementById('dl-label').textContent = 'Download ' + primary[1];
+    fetch('https://api.github.com/repos/lukaisimcard/jcode-plus/releases/latest')
+      .then(function (r) { return r.ok ? r.json() : Promise.reject(r.status); })
+      .then(function (rel) {
+        var find = function (suffix) {
+          var a = (rel.assets || []).filter(function (x) { return x.name.slice(-suffix.length) === suffix; })[0];
+          return a && a.browser_download_url;
+        };
+        var v = (rel.tag_name || '').replace(/^v/, '');
+        document.getElementById('dl-version').textContent = v ? 'v' + v : '';
+        var url = find(primary[0]);
+        if (url) document.getElementById('dl-primary').href = url;
+        document.querySelectorAll('[data-asset]').forEach(function (a) {
+          var u = find(a.getAttribute('data-asset'));
+          if (u) a.href = u;
+        });
+      })
+      .catch(function () {});
+  })();
+
+  // Click a screenshot to view it full size.
+  (function () {
+    var box = document.getElementById('lightbox'), img = box.querySelector('img');
+    document.querySelectorAll('figure img, .shot img').forEach(function (el) {
+      el.style.cursor = 'zoom-in';
+      el.addEventListener('click', function () { img.src = el.src; img.alt = el.alt; box.classList.add('open'); });
+    });
+    box.addEventListener('click', function () { box.classList.remove('open'); });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') box.classList.remove('open'); });
+  })();
+</script>
+</body>
+</html>
