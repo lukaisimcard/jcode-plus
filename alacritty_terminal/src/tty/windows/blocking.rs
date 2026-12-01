@@ -215,11 +215,13 @@ impl<W: Write + Send + 'static> UnblockedWriter<W> {
                 while !rest.is_empty() && result.is_ok() {
                     let n = pipe_write_len(rest);
                     let deadline = Instant::now() + BACKLOG_WAIT;
+                    let waited = Instant::now();
                     while backlog().is_some_and(|queued| queued + n > MAX_PIPE_WRITE)
                         && Instant::now() < deadline
                     {
                         thread::sleep(Duration::from_millis(1));
                     }
+                    crate::perf::record("pty_write_wait", waited.elapsed());
                     result = sink.write_all(&rest[..n]).and_then(|_| sink.flush());
                     rest = &rest[n..];
                 }

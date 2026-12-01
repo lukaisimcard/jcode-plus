@@ -588,6 +588,9 @@ impl Workspace {
             let Some(PaneKind::Terminal(tp)) = self.panes.get(&id).map(|p| &p.kind) else {
                 continue;
             };
+            if self.harness_on(id) {
+                continue;
+            }
             let r = PaneRect::new(
                 outer.x + 1.0,
                 outer.y + outer.height - 1.0 - fh,

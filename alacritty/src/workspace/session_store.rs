@@ -328,6 +328,11 @@ pub fn launch_cwd(id: PaneId) -> Option<PathBuf> {
     registry().launches.get(&id).and_then(|s| s.cwd.clone())
 }
 
+/// jcode session id of terminal pane `id` (linked thread, else its `--resume` id).
+pub fn pane_session(id: PaneId) -> Option<String> {
+    session_for(threads::pane_thread(id), launch_of(id).as_ref())
+}
+
 /// Session id of a pane: the thread `threads` linked to it (resumed, or a new pane matched to
 /// the session it created), else the `--resume <id>` it was launched with.
 pub fn session_for(linked: Option<String>, launch: Option<&SpawnOptions>) -> Option<String> {

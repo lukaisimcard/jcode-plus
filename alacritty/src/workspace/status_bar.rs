@@ -25,6 +25,8 @@ pub enum StatusBarHit {
     Dictate,
     /// Auto-updater pill: restart into a downloaded update, or open the release page.
     Update,
+    /// Switch the focused jcode pane between terminal and harness view.
+    ToggleView,
 }
 
 /// Per-frame inputs for [`StatusBarLayout::build`].
@@ -54,6 +56,8 @@ pub struct StatusBarParams<'a> {
     pub dictating: Option<bool>,
     /// Auto-updater pill label (`Restart to update 0.1.2`), None hides it.
     pub update: Option<&'a str>,
+    /// Focused jcode pane view: `Some(true)` = harness. None hides the switch.
+    pub harness: Option<bool>,
 }
 
 #[derive(Clone, Debug)]
@@ -138,8 +142,14 @@ impl StatusBarLayout {
             None => (String::new(), pal.text_muted),
         };
         let update_label = p.update.unwrap_or_default();
-        let buttons: [(&str, StatusBarHit, Rgb); 6] = [
+        let view_label = match p.harness {
+            Some(true) => "\u{2328} Terminal view",
+            Some(false) => "\u{2630} Harness view",
+            None => "",
+        };
+        let buttons: [(&str, StatusBarHit, Rgb); 7] = [
             (update_label, StatusBarHit::Update, pal.success),
+            (view_label, StatusBarHit::ToggleView, pal.accent),
             (&save_label, StatusBarHit::SaveStudio, save_fg),
             (&settings_label, StatusBarHit::OpenSettings, pal.text_muted),
             (&theme_label, StatusBarHit::CycleTheme, pal.text_muted),
@@ -295,6 +305,7 @@ mod tests {
             mouse_capture: Some(true),
             dictating: None,
             update: None,
+            harness: None,
         };
         bar.build(&params, &pal, &mut rects, &mut text);
         assert!(text.iter().any(|t| t.text == "F:\\jcode+"));
@@ -345,6 +356,7 @@ mod tests {
             mouse_capture: Some(false),
             dictating: Some(false),
             update: Some("\u{2191} Restart to update 0.1.2"),
+            harness: None,
         };
         bar.build(&params, &pal, &mut rects, &mut text);
         assert!(text.iter().any(|t| t.text == "Mouse: select"));

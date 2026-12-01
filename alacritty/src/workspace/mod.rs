@@ -42,6 +42,7 @@ pub mod copy_media;
 pub mod dictation;
 pub mod dropdown;
 pub mod effort_picker;
+pub mod harness;
 pub mod history;
 pub mod ext_views;
 pub mod icons;
@@ -349,6 +350,8 @@ pub enum PaneHeaderAction {
     Detach(PaneId),
     Close(PaneId),
     Focus(PaneId),
+    /// Switch a jcode pane between terminal and harness view.
+    ToggleView(PaneId),
 }
 
 #[derive(Clone, Debug)]
@@ -423,6 +426,8 @@ pub struct Workspace {
     pub ext: ext_views::ExtState,
     /// Theme Studio gallery / editor state.
     pub themes: theme_editor::ThemeStudioUi,
+    /// Harness (T3-style chat) view of jcode panes.
+    pub harness: harness::HarnessUi,
 }
 
 impl Workspace {
@@ -498,6 +503,7 @@ impl Workspace {
             save_ui: Default::default(),
             ext: Default::default(),
             themes: Default::default(),
+            harness: Default::default(),
         }
     }
 
@@ -551,6 +557,7 @@ impl Workspace {
             save_ui: Default::default(),
             ext: Default::default(),
             themes: Default::default(),
+            harness: Default::default(),
         }
     }
 
@@ -671,6 +678,7 @@ impl Workspace {
             && self.tabs.len() == 1
             && self.tabs[0].root.leaf_count() == 1
             && self.active_pane().is_some_and(Pane::is_terminal)
+            && !self.harness_on(self.active_pane_id())
     }
 
     pub fn tab_bar_visible(&self) -> bool {
@@ -1087,6 +1095,12 @@ impl Workspace {
                 self.profile_dirty = true;
                 true
             },
+            "custom:jcode_view" => {
+                self.profile.jcode_view = self.profile.jcode_view.next();
+                self.apply_jcode_view_default();
+                self.profile_dirty = true;
+                true
+            },
             "custom:accent" => {
                 self.profile.accent = self.profile.accent.next();
                 self.profile_dirty = true;
@@ -1300,6 +1314,9 @@ impl Workspace {
 
         // Pane card borders, headers, mini controls, and info views.
         self.pane_header_hits.clear();
+        self.harness_sync();
+        self.harness_begin_frame();
+        let mut harness_views: Vec<(PaneId, PaneRect, bool)> = Vec::new();
         let focused = self.active_pane_id();
         let mut snapshot = self.info_snapshot();
         snapshot.profile = self.profile.clone();
@@ -1382,12 +1399,17 @@ impl Workspace {
                 };
 
                 // Right-aligned subtle icon buttons; background only on hover.
-                let btns = [
+                let is_term = pane.is_some_and(Pane::is_terminal);
+                let view_sym = if self.harness_on(pane_id) { "\u{2328}" } else { "\u{2630}" };
+                let mut btns = vec![
                     (Icon::Close.glyph(), PaneHeaderAction::Close(pane_id), pal.danger),
                     (Icon::Popout.glyph(), PaneHeaderAction::Detach(pane_id), pal.text_muted),
                     ("\u{2500}", PaneHeaderAction::SplitDown(pane_id), pal.text_muted),
                     ("\u{2502}", PaneHeaderAction::SplitRight(pane_id), pal.text_muted),
                 ];
+                if is_term {
+                    btns.push((view_sym, PaneHeaderAction::ToggleView(pane_id), pal.accent));
+                }
                 let mut bx = (hdr_rect.x + hdr_rect.width - 4.0).round();
                 let btn_w = (cw * 2.0).round().max(16.0);
                 for (sym, action, hover_fg) in btns {
@@ -1440,6 +1462,10 @@ impl Workspace {
             }
 
             // Inner padding fill around terminal / info content so card looks clean.
+            if self.harness_on(pane_id) {
+                harness_views.push((pane_id, self.harness_rect(outer, ch), is_focused));
+                continue;
+            }
             let inner = self.pane_inner_rect(outer, ch);
             if let Some(pane) = self.panes.get_mut(&pane_id) {
                 if let PaneKind::Info(info) = &mut pane.kind {
@@ -1472,6 +1498,9 @@ impl Workspace {
                     );
                 }
             }
+        }
+        for (id, r, f) in harness_views {
+            self.build_harness(id, r, f, cw, ch, &pal, &mut overlay);
         }
         self.build_shortcuts_view(shortcuts_view, cw, ch, &pal, &mut overlay);
         self.build_theme_studio(themes_view, cw, ch, &pal, &mut overlay);
@@ -1569,6 +1598,7 @@ impl Workspace {
                 mouse_capture: self.active_terminal_pane().map(|_| !self.alt_scroll_locked),
                 dictating: self.active_terminal_pane().map(|_| self.dictation.is_active()),
                 update: update_pill.as_deref(),
+                harness: self.active_terminal_pane().map(|_| self.harness_on(self.active_pane_id())),
             };
             self.status_bar.build(
                 &params,
@@ -1597,7 +1627,7 @@ impl Workspace {
             .iter()
             .filter_map(|&(id, outer)| {
                 let pane = self.panes.get(&id)?;
-                if !pane.is_terminal() {
+                if !pane.is_terminal() || self.harness_on(id) {
                     return None;
                 }
                 let inner = self.pane_inner_rect(outer, ch);
@@ -1684,6 +1714,10 @@ impl Workspace {
             {
                 return WorkspaceInputResult::Consumed;
             }
+            // Releases must not reach a jcode hidden behind the harness view.
+            if self.harness_focused().is_some() {
+                return WorkspaceInputResult::Consumed;
+            }
             return WorkspaceInputResult::Ignored;
         }
         let mods = modifiers.state();
@@ -1722,6 +1756,9 @@ impl Workspace {
             return res;
         }
         if let Some(res) = self.themes_view_key(key, &mods, window_id, proxy, clipboard_copy) {
+            return res;
+        }
+        if let Some(res) = self.harness_key(key, &mods) {
             return res;
         }
 
@@ -2053,6 +2090,10 @@ impl Workspace {
                         crate::updater::activate();
                         return WorkspaceInputResult::Consumed;
                     },
+                    StatusBarHit::ToggleView => {
+                        let _ = self.toggle_harness_focused();
+                        return WorkspaceInputResult::Consumed;
+                    },
                     StatusBarHit::Dictate => {
                         // The floating pill reports the state, so the toast text is dropped.
                         let _ = self.toggle_dictation();
@@ -2070,6 +2111,10 @@ impl Workspace {
                 PaneHeaderAction::Focus(id) => {
                     self.active_tab_mut().focused_pane = id;
                     self.clear_active_unread();
+                },
+                PaneHeaderAction::ToggleView(id) => {
+                    let on = !self.harness_on(id);
+                    self.set_harness(id, on);
                 },
                 PaneHeaderAction::SplitRight(id) => {
                     if let Ok(pane) = self.spawn_default_pane(config, *window_size, window_id, proxy) {
@@ -2111,6 +2156,9 @@ impl Workspace {
         }
 
         // 6. Click inside a pane: focus it, and if InfoPane handle sort/select/customize clicks.
+        if self.harness_click(px, py) {
+            return WorkspaceInputResult::Consumed;
+        }
         let (cw, ch) = self.ui_metrics(window_size);
         let hit_pane = self.last_pane_rects.iter().find(|(_, r)| r.contains(px, py)).copied();
         if let Some((pane_id, outer_rect)) = hit_pane {
@@ -2192,6 +2240,9 @@ impl Workspace {
             if self.stopq_hover_changed(prev_hover, (px, py)) {
                 self.hover_dirty = true;
             }
+            if self.harness_hover_changed(prev_hover, (px, py)) {
+                self.hover_dirty = true;
+            }
             let badge_hit = |p: Option<(f32, f32)>| {
                 p.and_then(|(x, y)| self.code_badges.iter().position(|b| b.rect.contains(x, y)))
             };
@@ -2265,6 +2316,9 @@ impl Workspace {
             return true;
         }
         if self.themes_wheel(delta) {
+            return true;
+        }
+        if self.harness_wheel(delta) {
             return true;
         }
         let active_id = self.active_pane_id();

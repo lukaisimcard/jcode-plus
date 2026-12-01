@@ -362,6 +362,7 @@ pub enum Action {
     OpenImage,
     CodeBlockPicker,
     Dictate,
+    ToggleHarness,
 }
 
 pub struct ActionSpec {
@@ -437,6 +438,7 @@ pub static ACTIONS: &[ActionSpec] = &[
     spec(A::OpenImage, "open_image", "Open inline image in viewer (or Ctrl+Click it)", C::View, &["Alt+O"]),
     spec(A::CodeBlockPicker, "code_block_picker", "Pick a code block or diff to copy (1-9)", C::View, &["Ctrl+Shift+P"]),
     spec(A::Dictate, "dictate", "Dictate a prompt (voice, start/stop)", C::Agent, &["Ctrl+Alt+D"]),
+    spec(A::ToggleHarness, "toggle_harness", "Switch jcode pane: terminal / harness view", C::View, &["Ctrl+Shift+H"]),
 ];
 
 /// Built-in terminal bindings (Alacritty config, not rebindable here). Shown in the cheat

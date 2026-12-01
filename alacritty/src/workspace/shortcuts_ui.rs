@@ -558,6 +558,11 @@ impl Workspace {
                 let ev = crate::event::EventType::WorkspaceToast(Some(msg));
                 let _ = proxy.send_event(Event::new(ev, window_id));
             },
+            Action::ToggleHarness => {
+                let msg = self.toggle_harness_focused();
+                let ev = crate::event::EventType::WorkspaceToast(Some(msg));
+                let _ = proxy.send_event(Event::new(ev, window_id));
+            },
             Action::Dictate => {
                 // The floating dictation pill shows state; toast only refusals and failures.
                 let msg = self.toggle_dictation();

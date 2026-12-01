@@ -141,6 +141,7 @@ where
         // Reserve the next terminal lock for PTY reading.
         let _terminal_lease = Some(self.terminal.lease());
         let mut terminal = None;
+        let mut locked_at: Option<std::time::Instant> = None;
 
         loop {
             // Read from the PTY.
@@ -162,7 +163,9 @@ where
             // Attempt to lock the terminal.
             let terminal = match &mut terminal {
                 Some(terminal) => terminal,
-                None => terminal.insert(match self.terminal.try_lock_unfair() {
+                None => terminal.insert(match self.terminal.try_lock_unfair().inspect(|_| {
+                    locked_at = crate::perf::enabled().then(std::time::Instant::now);
+                }) {
                     // Force block if we are at the buffer size limit.
                     None if unprocessed >= READ_BUFFER_SIZE => self.terminal.lock_unfair(),
                     None => continue,
@@ -220,6 +223,10 @@ where
             if processed >= MAX_LOCKED_READ {
                 break;
             }
+        }
+
+        if let Some(t) = locked_at {
+            crate::perf::record("pty_lock_hold", t.elapsed());
         }
 
         // Queue terminal redraw unless all applied bytes belong to a pending synchronized

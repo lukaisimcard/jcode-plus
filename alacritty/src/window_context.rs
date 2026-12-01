@@ -50,6 +50,11 @@ pub struct WindowContext {
     pub dirty: bool,
     pub workspace: Workspace,
     event_queue: Vec<WinitEvent<Event>>,
+    /// Perf tracing: when the oldest unprocessed key press arrived / was written to the PTY,
+    /// and whether PTY output has come back since (`JCODE_PLUS_PERF`).
+    key_queued_at: Option<std::time::Instant>,
+    pub key_written_at: Option<std::time::Instant>,
+    pub key_echoed: bool,
     cursor_blink_timed_out: bool,
     prev_bell_cmd: Option<Instant>,
     modifiers: Modifiers,
@@ -243,6 +248,9 @@ impl WindowContext {
             dirty: true,
             workspace,
             event_queue: Default::default(),
+            key_queued_at: None,
+            key_written_at: None,
+            key_echoed: false,
             cursor_blink_timed_out: Default::default(),
             prev_bell_cmd: Default::default(),
             modifiers: Default::default(),
@@ -329,6 +337,9 @@ impl WindowContext {
             message_buffer: Default::default(),
             window_config: Default::default(),
             event_queue: Default::default(),
+            key_queued_at: None,
+            key_written_at: None,
+            key_echoed: false,
             modifiers: Default::default(),
             occluded: Default::default(),
             mouse: Default::default(),
@@ -432,6 +443,7 @@ impl WindowContext {
 
     /// Draw the window (stock single-pane fast path or multi-pane/tabbed/overlay path).
     pub fn draw(&mut self, scheduler: &mut Scheduler) {
+        let _frame = alacritty_terminal::perf::span("frame");
         self.display.window.requested_redraw = false;
 
         if self.occluded {
@@ -462,6 +474,7 @@ impl WindowContext {
             self.dirty = true;
         }
         self.workspace.compute_layout_and_resize_ptys(&self.display.size_info);
+        let overlay_span = alacritty_terminal::perf::span("overlay");
         // Chrome is rebuilt from workspace state every frame; a bug there should cost one frame
         // of chrome, not the whole app (and every running jcode session with it).
         let (workspace, size_info, config) = (&mut self.workspace, &self.display.size_info, &self.config);
@@ -472,6 +485,7 @@ impl WindowContext {
         #[cfg(not(windows))]
         let overlay = Some(workspace.build_overlay(size_info, config));
         self.display.set_workspace_overlay(overlay.unwrap_or_default());
+        drop(overlay_span);
 
         if self.workspace.is_stock_single_terminal() {
             let active_id = self.workspace.active_pane_id();
@@ -498,6 +512,7 @@ impl WindowContext {
             .map(|tp| mem::take(&mut tp.search_state));
 
         {
+            let lock_span = alacritty_terminal::perf::span("pane_locks");
             let mut draws: Vec<PaneDraw<'_, EventProxy>> = Vec::with_capacity(viewports.len());
             for (pane_id, viewport) in viewports {
                 if let Some(pane) = self.workspace.panes.get(&pane_id) {
@@ -507,6 +522,8 @@ impl WindowContext {
                 }
             }
 
+            drop(lock_span);
+            let _panes_span = alacritty_terminal::perf::span("draw_panes");
             let search_ref = search_tmp.as_mut().unwrap_or(&mut self.fallback_search_state);
             self.display.draw_panes(
                 draws,
@@ -519,6 +536,12 @@ impl WindowContext {
 
         if let (Some(taken), Some(tp)) = (search_tmp, self.workspace.active_terminal_pane_mut()) {
             tp.search_state = taken;
+        }
+        if self.key_echoed {
+            if let Some(t) = self.key_written_at.take() {
+                alacritty_terminal::perf::record("key_to_frame", t.elapsed());
+            }
+            self.key_echoed = false;
         }
 
         self.after_draw_gpu_check();
@@ -763,6 +786,16 @@ impl WindowContext {
                 }
             },
             event => {
+                if self.key_queued_at.is_none()
+                    && alacritty_terminal::perf::enabled()
+                    && matches!(
+                        &event,
+                        WinitEvent::WindowEvent { event: WindowEvent::KeyboardInput { event: k, .. }, .. }
+                            if k.state == winit::event::ElementState::Pressed
+                    )
+                {
+                    self.key_queued_at = Some(std::time::Instant::now());
+                }
                 self.event_queue.push(event);
                 return;
             },
@@ -827,7 +860,10 @@ impl WindowContext {
                         if self.workspace.take_hover_dirty() {
                             self.dirty = true;
                         }
-                        passthrough.push(ev);
+                        // Harness view: the mouse belongs to the native chat, not the hidden jcode.
+                        if !self.workspace.harness_at(self.last_cursor_pos.0, self.last_cursor_pos.1) {
+                            passthrough.push(ev);
+                        }
                     }
                 },
                 WinitEvent::WindowEvent {
@@ -849,6 +885,12 @@ impl WindowContext {
                     if !self.dispatch_workspace_result(res, event_proxy) {
                         passthrough.push(ev);
                     }
+                },
+                WinitEvent::WindowEvent { event: WindowEvent::Ime(winit::event::Ime::Commit(text)), .. }
+                    if self.workspace.harness_focused().is_some() =>
+                {
+                    self.workspace.harness_text(text);
+                    self.dirty = true;
                 },
                 WinitEvent::WindowEvent {
                     event: WindowEvent::MouseWheel { delta, .. }, ..
@@ -1011,6 +1053,11 @@ impl WindowContext {
 
         for ev in passthrough {
             processor.handle_event(ev);
+        }
+        if let Some(t) = self.key_queued_at.take() {
+            alacritty_terminal::perf::record("key_to_pty", t.elapsed());
+            self.key_written_at = Some(t);
+            self.key_echoed = false;
         }
 
         if self.display.pending_update.dirty {

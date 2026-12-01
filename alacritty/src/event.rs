@@ -729,6 +729,7 @@ impl ApplicationHandler<Event> for Processor {
             (EventType::Terminal(TerminalEvent::Wakeup), Some(window_id)) => {
                 if let Some(window_context) = self.windows.get_mut(window_id) {
                     window_context.dirty = true;
+                    window_context.key_echoed |= window_context.key_written_at.is_some();
                     if window_context.display.window.has_frame {
                         window_context.display.window.request_redraw();
                     }

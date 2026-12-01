@@ -811,6 +811,8 @@ pub struct StudioProfile {
     pub ui_style: UiStyle,
     /// Terminal pane look (Settings "Terminal Look"): Soft (default) or Classic.
     pub terminal_look: TerminalLook,
+    /// Default view of jcode panes (Settings "jcode View"): plain terminal or harness chat.
+    pub jcode_view: crate::workspace::harness::JcodeView,
     /// Keyboard shortcut overrides: action id -> chords ("Ctrl+Shift+T"); empty = unbound.
     /// Actions not listed use their defaults (Settings "Keyboard Shortcuts").
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -856,6 +858,7 @@ impl Default for StudioProfile {
             icons: crate::workspace::icons::IconStyle::Symbols,
             ui_style: UiStyle::default(),
             terminal_look: TerminalLook::default(),
+            jcode_view: Default::default(),
             keybinds: Default::default(),
             restore_workspace: true,
             auto_update: true,
