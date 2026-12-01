@@ -5,6 +5,7 @@ use std::marker::PhantomData;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::task::{Context, Poll, Wake, Waker};
+use std::time::{Duration, Instant};
 use std::{io, thread};
 
 use piper::{Reader, pipe};
@@ -143,6 +144,11 @@ impl<R: Read + Send + 'static> Read for UnblockedReader<R> {
 /// point, which can split an escape sequence across two pipe writes. ConPTY flushes a lone ESC
 /// at the end of a read as an Esc key press, so the tail (`[I`, `[O`, `[5~`, `[6~`, ...) would be
 /// typed into the child as text.
+///
+/// ConPTY also reads its input pipe in 4 KiB chunks, so a single write larger than that (e.g. a
+/// burst of coalesced mouse reports) is cut at an arbitrary byte and leaks the same way; this is
+/// how a cursor position report ended up in jcode's prompt as `[40;5R`. Writes are therefore
+/// capped at [`MAX_PIPE_WRITE`] and oversized buffers are cut right before an ESC.
 pub struct UnblockedWriter<W> {
     /// The interest to send about completion.
     interest: Arc<Registration>,
@@ -162,7 +168,19 @@ pub struct UnblockedWriter<W> {
 
 impl<W: Write + Send + 'static> UnblockedWriter<W> {
     /// Spawn a new unblocked writer.
-    pub fn new(mut sink: W, pipe_capacity: usize) -> Self {
+    pub fn new(sink: W, pipe_capacity: usize) -> Self {
+        Self::with_backlog(sink, pipe_capacity, || None)
+    }
+
+    /// Spawn a new unblocked writer that, before each write, waits (briefly) until `backlog`
+    /// (bytes written but not yet read by ConPTY) leaves room for the whole write in one ConPTY
+    /// read. Otherwise a backed-up pipe is read across write boundaries and can still cut a
+    /// sequence right after its ESC.
+    pub fn with_backlog(
+        mut sink: W,
+        pipe_capacity: usize,
+        backlog: impl Fn() -> Option<usize> + Send + 'static,
+    ) -> Self {
         let (sender, receiver) = mpsc::channel::<Vec<u8>>();
         let pending = Arc::new(AtomicUsize::new(0));
         let interest = Arc::new(Registration {
@@ -173,15 +191,38 @@ impl<W: Write + Send + 'static> UnblockedWriter<W> {
         let thread_pending = pending.clone();
         let thread_interest = interest.clone();
         spawn_named("alacritty-tty-writer-thread", move || {
+            let mut carry: Option<Vec<u8>> = None;
             // Ends when the `UnblockedWriter` (and with it the sender) is dropped.
-            while let Ok(mut chunk) = receiver.recv() {
-                // Coalesce whatever else is queued so bursts go out as one write.
-                while let Ok(more) = receiver.try_recv() {
-                    chunk.extend_from_slice(&more);
+            while let Some(mut chunk) = carry.take().or_else(|| receiver.recv().ok()) {
+                // Coalesce whatever else is queued so bursts go out together, but never past
+                // what ConPTY reads in one go.
+                while chunk.len() < MAX_PIPE_WRITE {
+                    match receiver.try_recv() {
+                        Ok(more) if chunk.len() + more.len() <= MAX_PIPE_WRITE => {
+                            chunk.extend_from_slice(&more)
+                        },
+                        Ok(more) => {
+                            carry = Some(more);
+                            break;
+                        },
+                        Err(_) => break,
+                    }
                 }
 
                 let len = chunk.len();
-                let result = sink.write_all(&chunk).and_then(|_| sink.flush());
+                let mut rest = &chunk[..];
+                let mut result = Ok(());
+                while !rest.is_empty() && result.is_ok() {
+                    let n = pipe_write_len(rest);
+                    let deadline = Instant::now() + BACKLOG_WAIT;
+                    while backlog().is_some_and(|queued| queued + n > MAX_PIPE_WRITE)
+                        && Instant::now() < deadline
+                    {
+                        thread::sleep(Duration::from_millis(1));
+                    }
+                    result = sink.write_all(&rest[..n]).and_then(|_| sink.flush());
+                    rest = &rest[n..];
+                }
                 thread_pending.fetch_sub(len, Ordering::AcqRel);
                 thread_interest.wake_by_ref();
 
@@ -236,6 +277,26 @@ impl<W: Write + Send + 'static> UnblockedWriter<W> {
         }
         buf.len()
     }
+}
+
+/// Largest single write to ConPTY's input pipe; conhost reads it in 4 KiB chunks.
+const MAX_PIPE_WRITE: usize = 4096;
+
+/// Longest a write waits for ConPTY to drain the pipe before going out anyway.
+const BACKLOG_WAIT: Duration = Duration::from_millis(250);
+
+/// Length of the next pipe write for `buf`: all of it when it fits, otherwise the longest prefix
+/// within [`MAX_PIPE_WRITE`] that ends right before an ESC (or, failing that, on a UTF-8
+/// boundary), so a read never ends on a lone ESC.
+fn pipe_write_len(buf: &[u8]) -> usize {
+    if buf.len() <= MAX_PIPE_WRITE {
+        return buf.len();
+    }
+    let window = &buf[..=MAX_PIPE_WRITE];
+    if let Some(esc) = window.iter().rposition(|&b| b == 0x1b).filter(|&i| i > 0) {
+        return esc;
+    }
+    (1..=MAX_PIPE_WRITE).rev().find(|&i| buf[i] & 0xc0 != 0x80).unwrap_or(MAX_PIPE_WRITE)
 }
 
 impl<W: Write + Send + 'static> Write for UnblockedWriter<W> {
@@ -298,6 +359,48 @@ mod tests {
             assert_eq!(chunk.first(), Some(&0x1b), "{chunk:?}");
             assert!(matches!(chunk.last(), Some(b'I' | b'O' | b'~')), "{chunk:?}");
         }
+    }
+
+    #[test]
+    fn oversized_bursts_are_cut_before_an_escape() {
+        let rec = Recorder::default();
+        let mut w = UnblockedWriter::new(rec.clone(), usize::MAX);
+        // 1000 hover reports plus a CPR: well over ConPTY's 4 KiB read.
+        let mut sent: Vec<u8> =
+            (0..1000).flat_map(|i| format!("\x1b[<35;{};10M", i % 80 + 1).into_bytes()).collect();
+        sent.extend_from_slice(b"\x1b[40;5R");
+        assert_eq!(w.try_write(&sent), sent.len());
+        // Plus many small buffers queued at once, as mouse_moved produces them.
+        for _ in 0..1000 {
+            let s = b"\x1b[<35;7;10M";
+            assert_eq!(w.try_write(s), s.len());
+            sent.extend_from_slice(s);
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while w.pending.load(Ordering::Acquire) != 0 {
+            assert!(Instant::now() < deadline, "writer did not drain");
+            thread::yield_now();
+        }
+
+        let writes = rec.0.lock().unwrap();
+        assert_eq!(writes.concat(), sent);
+        assert!(writes.len() > 1);
+        for chunk in writes.iter() {
+            assert!(chunk.len() <= MAX_PIPE_WRITE, "{} byte write", chunk.len());
+            assert_eq!(chunk.first(), Some(&0x1b));
+            assert!(matches!(chunk.last(), Some(b'M' | b'R')), "{:?}", chunk.last());
+        }
+    }
+
+    #[test]
+    fn pipe_write_len_keeps_text_and_utf8_whole() {
+        assert_eq!(pipe_write_len(b"abc"), 3);
+        let text = "é".repeat(3000);
+        let n = pipe_write_len(text.as_bytes());
+        assert!(n <= MAX_PIPE_WRITE && text.is_char_boundary(n), "{n}");
+        let mut esc = vec![b'a'; 5000];
+        esc[100] = 0x1b;
+        assert_eq!(pipe_write_len(&esc), 100);
     }
 }
 

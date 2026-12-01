@@ -529,7 +529,7 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
                 self.mouse_report(33, ElementState::Pressed);
             } else if self.ctx.mouse().right_button_state == ElementState::Pressed {
                 self.mouse_report(34, ElementState::Pressed);
-            } else if self.ctx.terminal().mode().contains(TermMode::MOUSE_MOTION) {
+            } else if report_hover_motion(*self.ctx.terminal().mode(), self.ctx.pane_is_jcode()) {
                 self.mouse_report(35, ElementState::Pressed);
             }
         }
@@ -1203,6 +1203,15 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
     }
 }
 
+/// Whether a buttonless motion (hover, SGR code 35) should be reported to the PTY.
+///
+/// jcode ignores `Moved` events, and over ConPTY every hover report is parsed by conhost's input
+/// engine, so a flood of them is pointless traffic that can interleave with query replies.
+/// Drag reports (32-34) are kept for jcode's scrollbar.
+fn report_hover_motion(mode: TermMode, pane_is_jcode: bool) -> bool {
+    mode.contains(TermMode::MOUSE_MOTION) && !pane_is_jcode
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1217,6 +1226,13 @@ mod tests {
     use crate::message_bar::MessageBuffer;
 
     const KEY: Key<&'static str> = Key::Character("0");
+
+    #[test]
+    fn hover_motion_not_reported_to_jcode_panes() {
+        assert!(report_hover_motion(TermMode::MOUSE_MOTION, false));
+        assert!(!report_hover_motion(TermMode::MOUSE_MOTION, true));
+        assert!(!report_hover_motion(TermMode::MOUSE_DRAG, false));
+    }
 
     struct MockEventProxy;
     impl EventListener for MockEventProxy {}

@@ -3,13 +3,17 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::io::{Error, Result};
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::io::IntoRawHandle;
+use std::os::windows::io::{AsRawHandle, IntoRawHandle};
 use std::{mem, ptr};
 
+use windows_sys::Wdk::Storage::FileSystem::{
+    FILE_PIPE_LOCAL_INFORMATION, FilePipeLocalInformation, NtQueryInformationFile,
+};
 use windows_sys::Win32::Foundation::{HANDLE, S_OK};
 use windows_sys::Win32::System::Console::{
     COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON, ResizePseudoConsole,
 };
+use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 use windows_sys::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW, LoadLibraryW,
 };
@@ -118,8 +122,9 @@ fn load_conpty_module() -> windows_sys::Win32::Foundation::HMODULE {
             continue;
         }
         let wide: Vec<u16> = dll.as_os_str().encode_wide().chain(Some(0)).collect();
-        let hmodule =
-            unsafe { LoadLibraryExW(wide.as_ptr(), ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
+        let hmodule = unsafe {
+            LoadLibraryExW(wide.as_ptr(), ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH)
+        };
         if !hmodule.is_null() {
             info!("Loaded conpty.dll from {}", dir.display());
             return hmodule;
@@ -313,13 +318,37 @@ pub fn new(config: &Options, window_size: WindowSize) -> Result<Pty> {
         }
     }
 
-    let conin = UnblockedWriter::new(conin, PIPE_CAPACITY);
+    // Peeking needs our own (write) end: the read end shares its file object with ConPTY's
+    // blocking read, so querying it would wait for that read and deadlock the writer.
+    let conin_write = conin.as_raw_handle() as usize;
+    let conin = UnblockedWriter::with_backlog(conin, PIPE_CAPACITY, move || {
+        pipe_backlog(conin_write as HANDLE)
+    });
     let conout = UnblockedReader::new(conout, PIPE_CAPACITY);
 
     let child_watcher = ChildExitWatcher::new(proc_info.hProcess)?;
     let conpty = Conpty { handle: pty_handle as HPCON, api };
 
     Ok(Pty::new(conpty, conout, conin, child_watcher))
+}
+
+/// Bytes written to a pipe through `write_end` that its reader has not consumed yet.
+///
+/// Only called from the writer thread between its own writes, so the query never queues behind
+/// another operation on this synchronous handle.
+fn pipe_backlog(write_end: HANDLE) -> Option<usize> {
+    let mut info: FILE_PIPE_LOCAL_INFORMATION = unsafe { mem::zeroed() };
+    let mut status: IO_STATUS_BLOCK = unsafe { mem::zeroed() };
+    let ret = unsafe {
+        NtQueryInformationFile(
+            write_end,
+            &mut status,
+            &mut info as *mut _ as *mut _,
+            mem::size_of::<FILE_PIPE_LOCAL_INFORMATION>() as u32,
+            FilePipeLocalInformation,
+        )
+    };
+    (ret >= 0).then(|| info.OutboundQuota.saturating_sub(info.WriteQuotaAvailable) as usize)
 }
 
 // Windows environment variables are case-insensitive, and the caller is responsible for
