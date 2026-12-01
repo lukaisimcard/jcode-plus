@@ -386,6 +386,7 @@ fn spawn_helper(wake: EventProxy, voice: &VoiceSettings) -> Result<(Child, Arc<M
     voice.apply_env(&mut cmd);
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = cmd.spawn().map_err(|e| format!("could not start PowerShell: {e}"))?;
+    crate::workspace::proc_reap::adopt(&child);
     let stdout = child.stdout.take().ok_or("no stdout from dictation helper")?;
     let shared = Arc::new(Mutex::new(Shared::default()));
     let sh = shared.clone();
@@ -525,6 +526,13 @@ impl Workspace {
         }
     }
 
+    /// End a dictation session typing into pane `id` (Stop of that pane).
+    pub fn dictation_cancel_for(&mut self, id: PaneId) {
+        if self.dictation.session.as_ref().is_some_and(|s| s.target == id) {
+            self.dictation.session = None;
+        }
+    }
+
     /// Paste finished phrases into the target pane and retire ended sessions.
     pub fn dictation_poll(&mut self) {
         let Some(session) = self.dictation.session.as_mut() else { return };
@@ -552,6 +560,15 @@ impl Workspace {
             }
         }
         if !finals.is_empty() {
+            // A bare spoken "stop" stops the pane's turn (and this dictation) instead of
+            // being typed.
+            if finals.iter().any(|f| crate::workspace::stop_queue::is_stop_word(f)) {
+                let id = session.target;
+                self.stopq_stop(id);
+                self.dictation.session = None;
+                self.dictation.notice = Some(("Stopped".into(), Instant::now()));
+                return;
+            }
             let mode = tp.terminal.try_lock_unfair().map(|t| *t.mode());
             let mode = mode.unwrap_or_else(|| *tp.terminal.lock().mode());
             for phrase in finals {

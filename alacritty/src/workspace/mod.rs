@@ -52,6 +52,7 @@ pub mod model_picker;
 pub mod models;
 pub mod plugins;
 pub mod projects;
+pub mod proc_reap;
 pub mod session_store;
 pub mod shortcuts_ui;
 pub mod sidebar;
@@ -87,11 +88,14 @@ pub struct TerminalPaneData {
     pub master_fd: std::os::unix::io::RawFd,
     #[cfg(not(windows))]
     pub shell_pid: u32,
+    /// PID of the pane's PTY child (0 when unknown), for Stop / close process cleanup.
+    pub child_pid: u32,
 }
 
 impl Drop for TerminalPaneData {
     fn drop(&mut self) {
         session_store::pane_dropped(Arc::as_ptr(&self.terminal) as usize);
+        proc_reap::reap_pane(self.child_pid);
         let _ = self.notifier.0.send(Msg::Shutdown);
     }
 }
@@ -197,6 +201,10 @@ impl Pane {
         };
         #[cfg(not(windows))]
         let shell_pid = pty.child().id();
+        #[cfg(not(windows))]
+        let child_pid = shell_pid;
+        #[cfg(windows)]
+        let child_pid = pty.child_watcher().pid().map_or(0, |p| p.get());
 
         let event_loop = PtyEventLoop::new(
             Arc::clone(&terminal),
@@ -232,6 +240,7 @@ impl Pane {
                 master_fd,
                 #[cfg(not(windows))]
                 shell_pid,
+                child_pid,
             }),
         })
     }
@@ -1065,6 +1074,11 @@ impl Workspace {
                 self.profile_dirty = true;
                 true
             },
+            "custom:ui_style" => {
+                self.profile.ui_style = self.profile.ui_style.next();
+                self.profile_dirty = true;
+                true
+            },
             "custom:accent" => {
                 self.profile.accent = self.profile.accent.next();
                 self.profile_dirty = true;
@@ -1758,6 +1772,11 @@ impl Workspace {
 
         if let Some(payload) = pending_action {
             self.execute_info_payload(&payload, window_size, config, window_id, proxy, clipboard_copy);
+            return WorkspaceInputResult::Consumed;
+        }
+
+        // A bare "stop" typed into a jcode pane stops it instead of being sent as a prompt.
+        if self.stopq_track_typing(key, mods) {
             return WorkspaceInputResult::Consumed;
         }
 

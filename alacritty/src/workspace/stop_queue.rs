@@ -63,7 +63,7 @@ pub fn parse_title(title: &str) -> TitleState<'_> {
 }
 
 /// Per-pane busy/queue state (lives in the terminal pane, so it follows detached panes).
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct PaneStopq {
     title: String,
     /// jcode is running a turn.
@@ -79,9 +79,77 @@ pub struct PaneStopq {
     /// The title has reported a jcode turn state at least once (sticky: jcode stays the app
     /// even while its title shows only a thread name).
     pub seen_jcode: bool,
+    /// When the current (or last) turn started, as a FILETIME (Stop reaps what it spawned).
+    pub turn_started: Option<u64>,
+    /// What was typed into jcode's prompt since the last Enter (None once unknowable).
+    typed: Option<String>,
+}
+
+impl Default for PaneStopq {
+    fn default() -> Self {
+        Self {
+            title: String::new(),
+            busy: false,
+            elapsed: String::new(),
+            queued: 0,
+            stopping: false,
+            paused: false,
+            seen_jcode: false,
+            turn_started: None,
+            typed: Some(String::new()),
+        }
+    }
+}
+
+/// Longest prompt the typed-"stop" tracker keeps.
+const TYPED_CAP: usize = 32;
+
+/// A bare "stop" prompt or utterance (case-insensitive, trimmed, optional punctuation/quotes).
+pub fn is_stop_word(text: &str) -> bool {
+    let t = text.trim().trim_matches(|c: char| c.is_ascii_punctuation() || c.is_whitespace() || "“”‘’。！".contains(c));
+    t.eq_ignore_ascii_case("stop")
 }
 
 impl PaneStopq {
+    /// Track a key typed into this pane's jcode prompt. Returns true when Enter would submit a
+    /// bare "stop" (the caller turns it into Stop instead).
+    fn track_key(&mut self, key: &Key, text: Option<&str>, mods: ModifiersState) -> bool {
+        if mods.control_key() || mods.alt_key() || mods.super_key() {
+            self.typed = None;
+            return false;
+        }
+        match key {
+            Key::Named(NamedKey::Enter) if mods.shift_key() => self.typed = None,
+            Key::Named(NamedKey::Enter) => {
+                let stop = self.typed.as_deref().is_some_and(is_stop_word);
+                self.typed = Some(String::new());
+                return stop;
+            },
+            Key::Named(NamedKey::Backspace) => {
+                if let Some(t) = self.typed.as_mut() {
+                    t.pop();
+                }
+            },
+            Key::Named(NamedKey::Space) => self.push_typed(" "),
+            Key::Named(NamedKey::Shift) => {},
+            Key::Named(_) => self.typed = None,
+            _ => match text {
+                Some(t) => self.push_typed(t),
+                None => self.typed = None,
+            },
+        }
+        false
+    }
+
+    fn push_typed(&mut self, text: &str) {
+        if let Some(t) = self.typed.as_mut() {
+            t.extend(text.chars().filter(|c| !c.is_control()));
+            if t.chars().count() > TYPED_CAP {
+                self.typed = None;
+            }
+        }
+    }
+
     /// The pane's title has reported a jcode turn state (busy or idle).
     pub fn is_jcode(&self) -> bool {
         parse_title(&self.title) != TitleState::Unknown
@@ -97,6 +165,9 @@ impl PaneStopq {
         match parse_title(title) {
             TitleState::Busy(elapsed) => {
                 self.seen_jcode = true;
+                if !self.busy {
+                    self.turn_started = Some(crate::workspace::proc_reap::now_filetime());
+                }
                 self.busy = true;
                 // Busy titles keep ticking (`~9s`, `~10s`) until the interrupt lands.
                 if !self.stopping {
@@ -167,6 +238,17 @@ pub fn enter_bytes(mode: TermMode) -> &'static [u8] {
         b"\x1b[13u"
     } else {
         b"\r"
+    }
+}
+
+/// Bytes for a Backspace key press.
+pub fn backspace_bytes(mode: TermMode) -> &'static [u8] {
+    if mode.contains(TermMode::WIN32_INPUT) {
+        b"\x1b[8;14;8;1;0;1_\x1b[8;14;8;0;0;1_"
+    } else if mode.contains(TermMode::REPORT_ALL_KEYS_AS_ESC) {
+        b"\x1b[127u"
+    } else {
+        b"\x7f"
     }
 }
 
@@ -293,8 +375,10 @@ impl Workspace {
         self.panes.get(&id).filter(|p| p.is_terminal()).map(|_| id)
     }
 
-    /// Send jcode's interrupt key to `id`.
+    /// Stop pane `id`: send jcode's interrupt key (jcode cancels and persists the turn), save
+    /// the workspace, end dictation into it, and reap the processes the turn left running.
     pub fn stopq_stop(&mut self, id: PaneId) -> bool {
+        let other_busy = self.panes.iter().any(|(pid, p)| *pid != id && p.is_busy());
         let Some(PaneKind::Terminal(tp)) = self.panes.get_mut(&id).map(|p| &mut p.kind) else {
             return false;
         };
@@ -302,6 +386,28 @@ impl Workspace {
         log::debug!("stopq: stop pane {:?} busy={}", id, tp.stopq.busy);
         let _ = tp.notifier.0.send(Msg::Input(stop_bytes(mode).into()));
         tp.stopq.note_stop();
+        tp.event_proxy.send_event(crate::event::EventType::SaveWorkspace { reply_to: None });
+        crate::workspace::proc_reap::reap_turn(tp.child_pid, tp.stopq.turn_started, other_busy);
+        self.dictation_cancel_for(id);
+        true
+    }
+
+    /// Typing hook for the focused jcode pane (keys the composer did not take). A bare "stop"
+    /// submitted with Enter is erased from jcode's prompt and becomes Stop. True when consumed.
+    pub(super) fn stopq_track_typing(&mut self, key: &KeyEvent, mods: ModifiersState) -> bool {
+        let Some(id) = self.focused_terminal_id() else { return false };
+        let Some(PaneKind::Terminal(tp)) = self.panes.get_mut(&id).map(|p| &mut p.kind) else {
+            return false;
+        };
+        let typed = tp.stopq.typed.as_deref().map_or(0, |t| t.chars().count());
+        if !tp.stopq.track_key(&key.logical_key, key.text.as_deref(), mods) || !tp.stopq.seen_jcode {
+            return false;
+        }
+        let mode = *tp.terminal.lock().mode();
+        let erase: Vec<u8> = backspace_bytes(mode).repeat(typed);
+        let _ = tp.notifier.0.send(Msg::Input(erase.into()));
+        self.stopq.remember_key(&key.logical_key);
+        self.stopq_stop(id);
         true
     }
 
@@ -347,7 +453,9 @@ impl Workspace {
 
     fn stopq_submit(&mut self) {
         if let Some(pop) = self.stopq.popover.take() {
-            if !self.stopq_send(pop.pane, &pop.text) {
+            if is_stop_word(&pop.text) {
+                self.stopq_stop(pop.pane);
+            } else if !self.stopq_send(pop.pane, &pop.text) {
                 // Nothing to send: keep the popover open.
                 self.stopq.popover = Some(pop);
             }
@@ -798,6 +906,67 @@ mod tests {
         assert!(!s.busy && !s.stopping);
         assert_eq!(s.queued, 0);
         assert!(s.elapsed.is_empty());
+    }
+
+    #[test]
+    fn stop_word_detection() {
+        for s in ["stop", "Stop", "STOP", "  stop  ", "stop.", "Stop!", "\"stop\"", "stop?\n"] {
+            assert!(is_stop_word(s), "{s:?}");
+        }
+        for s in ["", "stopped", "stop it", "don't stop", "st op", "please stop now", "s"] {
+            assert!(!is_stop_word(s), "{s:?}");
+        }
+    }
+
+    #[test]
+    fn typed_stop_then_enter_is_detected() {
+        let none = ModifiersState::empty();
+        let ch = |c: &str| Key::Character(c.into());
+        let enter = Key::Named(NamedKey::Enter);
+        let mut s = PaneStopq::default();
+        for c in ["S", "t", "o", "x"] {
+            s.track_key(&ch(c), Some(c), none);
+        }
+        s.track_key(&Key::Named(NamedKey::Backspace), None, none);
+        s.track_key(&ch("p"), Some("p"), none);
+        assert!(s.track_key(&enter, None, none), "Stop<BS>p + Enter");
+        // Plain prompts pass through.
+        for c in ["g", "o"] {
+            s.track_key(&ch(c), Some(c), none);
+        }
+        assert!(!s.track_key(&enter, None, none));
+        // Cursor movement makes the prompt unknowable until the next Enter.
+        s.track_key(&Key::Named(NamedKey::ArrowUp), None, none);
+        for c in ["s", "t", "o", "p"] {
+            s.track_key(&ch(c), Some(c), none);
+        }
+        assert!(!s.track_key(&enter, None, none));
+        // Paste (Ctrl+V) poisons too.
+        s.track_key(&ch("v"), Some("v"), ModifiersState::CONTROL);
+        for c in ["s", "t", "o", "p"] {
+            s.track_key(&ch(c), Some(c), none);
+        }
+        assert!(!s.track_key(&enter, None, none));
+        for c in ["s", "t", "o", "p"] {
+            s.track_key(&ch(c), Some(c), none);
+        }
+        assert!(!s.track_key(&enter, None, ModifiersState::SHIFT), "Shift+Enter is a newline");
+    }
+
+    #[test]
+    fn turn_start_is_recorded_once_per_turn() {
+        let mut s = PaneStopq::default();
+        s.observe_title(Some("jcode/x Rat \u{00b7} work ~1s"));
+        let first = s.turn_started;
+        assert!(first.is_some());
+        s.observe_title(Some("jcode/x Rat \u{00b7} work ~2s"));
+        assert_eq!(s.turn_started, first);
+    }
+
+    #[test]
+    fn backspace_bytes_match_key_encodings() {
+        assert_eq!(backspace_bytes(TermMode::empty()), b"\x7f");
+        assert!(backspace_bytes(TermMode::WIN32_INPUT).starts_with(b"\x1b[8;14;8;1"));
     }
 
     #[test]
