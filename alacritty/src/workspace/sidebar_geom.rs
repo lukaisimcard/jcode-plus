@@ -38,11 +38,20 @@ pub enum SidebarSection {
     Views,
     /// jcode panes working / stopped in this window.
     Active,
+    /// Past sessions of the active project with their prompts / replies.
+    History,
 }
 
 impl SidebarSection {
-    pub const ALL: [SidebarSection; 6] =
-        [Self::Projects, Self::Threads, Self::Recent, Self::Views, Self::Usage, Self::Active];
+    pub const ALL: [SidebarSection; 7] = [
+        Self::Projects,
+        Self::Threads,
+        Self::Recent,
+        Self::Views,
+        Self::Usage,
+        Self::Active,
+        Self::History,
+    ];
 
     pub fn key(self) -> &'static str {
         match self {
@@ -52,6 +61,7 @@ impl SidebarSection {
             Self::Usage => "usage",
             Self::Views => "views",
             Self::Active => "active",
+            Self::History => "history",
         }
     }
 
@@ -63,6 +73,7 @@ impl SidebarSection {
             Self::Usage => "USAGE",
             Self::Views => "VIEWS",
             Self::Active => "ACTIVE",
+            Self::History => "HISTORY",
         }
     }
 }

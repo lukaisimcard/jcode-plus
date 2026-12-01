@@ -7,6 +7,7 @@ use crate::display::{OverlayRect, OverlayTextLine};
 use crate::event::EventProxy;
 use crate::workspace::active_agents::{self, ActiveAgent};
 use crate::workspace::chrome::{self, is_hover, text_px};
+use crate::workspace::history::{self, HistoryHit, HistoryUi};
 use crate::workspace::icons::{self, Icon};
 use crate::workspace::info_pane::InfoKind;
 use crate::workspace::layout::{PaneId, PaneRect};
@@ -54,6 +55,8 @@ pub enum SidebarHit {
     StopAgent(PaneId),
     /// ACTIVE row button: continue a stopped turn.
     ResumeAgent(PaneId),
+    /// HISTORY section row (expand, resume, copy, show all).
+    History(HistoryHit),
 }
 
 /// Per-frame sidebar presentation options (cheap `Copy`, no allocation).
@@ -110,6 +113,8 @@ pub struct SidebarLayout {
     usage_gen: u64,
     /// ACTIVE section rows, set by the workspace each frame (empty hides the section).
     pub agents: Vec<ActiveAgent>,
+    /// HISTORY section state (rows rebuilt with RECENT).
+    pub history: HistoryUi,
 }
 
 impl Default for SidebarLayout {
@@ -127,6 +132,7 @@ impl Default for SidebarLayout {
             usage_rows: Vec::new(),
             usage_gen: u64::MAX,
             agents: Vec::new(),
+            history: HistoryUi::default(),
         }
     }
 }
@@ -140,11 +146,12 @@ fn section_icon(s: SidebarSection) -> Icon {
         SidebarSection::Usage => Icon::Tokens,
         SidebarSection::Views => Icon::Views,
         SidebarSection::Active => Icon::Running,
+        SidebarSection::History => Icon::Sessions,
     }
 }
 
 /// `left` ellipsized to fit `max` cells, plus `right` right-aligned when there is room.
-fn split_row(left: &str, right: &str, max: usize) -> (String, Option<usize>) {
+pub(crate) fn split_row(left: &str, right: &str, max: usize) -> (String, Option<usize>) {
     let rlen = icons::cells(right);
     if !right.is_empty() && max >= AGE_MIN_CHARS {
         let room = max.saturating_sub(rlen + 1);
@@ -170,9 +177,13 @@ impl SidebarLayout {
     fn rebuild_recent_if_dirty(&mut self) {
         let index = threads::index();
         let generation = threads::generation();
-        if !std::mem::take(&mut self.recent_dirty) && generation == self.recent_gen {
+        if !std::mem::take(&mut self.recent_dirty)
+            && generation == self.recent_gen
+            && !self.history.stale()
+        {
             return;
         }
+        self.history.rebuild(&index, self.project_filter.as_deref());
         self.recent_gen = generation;
         let filter = self.project_filter.as_ref().map(|f| projects::path_key(f));
         self.recent_rows.clear();
@@ -511,6 +522,34 @@ impl SidebarLayout {
                     cur_y += row_h + 1.0;
                 }
                 self.recent_rows = rows;
+                cur_y += 10.0;
+            } else {
+                cur_y += 4.0;
+            }
+        }
+
+        // Section: HISTORY (past sessions of the active project, expandable to prompts).
+        if !self.history.rows.is_empty() && cur_y + cell_h + 4.0 < limit_y {
+            let open = self.header(
+                SidebarSection::History, opts, pad_x, inner_w, &mut cur_y, cell_w, cell_h, pal,
+                rects, text,
+            );
+            if open {
+                let metrics = SectionMetrics {
+                    pad_x,
+                    inner_w,
+                    row_h,
+                    cell_w,
+                    cell_h,
+                    limit_y,
+                    draw_header: false,
+                };
+                let mut zones = Vec::new();
+                cur_y = history::build_section(
+                    &self.history, &metrics, cur_y, opts.now_secs, opts.hover, self.wake.as_ref(),
+                    pal, rects, text, &mut zones,
+                );
+                self.zones.extend(zones.into_iter().map(|(rect, hit)| HitZone { rect, hit }));
                 cur_y += 10.0;
             } else {
                 cur_y += 4.0;

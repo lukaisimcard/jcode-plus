@@ -42,6 +42,7 @@ pub mod copy_media;
 pub mod dictation;
 pub mod dropdown;
 pub mod effort_picker;
+pub mod history;
 pub mod ext_views;
 pub mod icons;
 pub mod info_pane;
@@ -1991,6 +1992,9 @@ impl Workspace {
                         self.handle_project_hit(hit, config, window_size, window_id, proxy);
                     },
                     SidebarHit::RefreshUsage => usage::refresh_now(),
+                    SidebarHit::History(h) => {
+                        self.handle_history_hit(h, config, *window_size, window_id, proxy);
+                    },
                     SidebarHit::FocusAgent(id) if self.is_peer_agent(id) => {
                         return WorkspaceInputResult::PeerAgent(id, active_agents::AgentAction::Focus);
                     },
