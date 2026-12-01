@@ -796,7 +796,11 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
         let lines = (self.ctx.mouse().accumulated_scroll.y / height).abs() as usize;
         let columns = (self.ctx.mouse().accumulated_scroll.x / width).abs() as usize;
 
-        let is_scroll_up = new_scroll_y_px > 0.;
+        // Direction comes from the accumulated motion that produced `lines`, not from the latest
+        // delta: a small reverse jitter from a touchpad or free-spinning wheel must not send the
+        // whole accumulated amount the wrong way (that snapped jcode back to the bottom).
+        let accumulated_y = self.ctx.mouse().accumulated_scroll.y;
+        let is_scroll_up = if lines != 0 { accumulated_y > 0. } else { new_scroll_y_px > 0. };
         let event = if is_scroll_up { MouseEvent::WheelUp } else { MouseEvent::WheelDown };
         let route = wheel_route(
             *self.ctx.terminal().mode(),
@@ -830,7 +834,8 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
                 self.mouse_report(code, ElementState::Pressed);
             }
 
-            let code = if new_scroll_x_px > 0. { MOUSE_WHEEL_LEFT } else { MOUSE_WHEEL_RIGHT };
+            let scroll_left = self.ctx.mouse().accumulated_scroll.x > 0.;
+            let code = if scroll_left { MOUSE_WHEEL_LEFT } else { MOUSE_WHEEL_RIGHT };
             for _ in 0..columns {
                 self.mouse_report(code, ElementState::Pressed);
             }
