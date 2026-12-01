@@ -722,17 +722,23 @@ mod tests {
 
     #[test]
     fn groups_sessions_by_project_and_caps() {
+        // Case and separator folding only applies to Windows paths.
+        let (proj, other, proj_alt) = if cfg!(windows) {
+            ("F:\\proj", "F:\\other", "f:/proj/")
+        } else {
+            ("/home/u/proj", "/home/u/other", "/home/u/proj/")
+        };
         let index = vec![
-            thread("a", Some("F:\\proj"), 300, "Alpha"),
-            thread("b", Some("F:\\other"), 250, "Beta"),
-            thread("c", Some("f:/proj/"), 200, ""),
+            thread("a", Some(proj), 300, "Alpha"),
+            thread("b", Some(other), 250, "Beta"),
+            thread("c", Some(proj_alt), 200, ""),
             thread("d", None, 100, "Delta"),
-            thread("e", Some("F:\\proj"), 400, "Echo"),
+            thread("e", Some(proj), 400, "Echo"),
         ];
-        let (rows, total) = project_sessions(&index, Some(Path::new("F:\\proj")), 2);
+        let (rows, total) = project_sessions(&index, Some(Path::new(proj)), 2);
         assert_eq!(total, 3);
         assert_eq!(rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["e", "a"]);
-        let (rows, _) = project_sessions(&index, Some(Path::new("F:\\proj")), 10);
+        let (rows, _) = project_sessions(&index, Some(Path::new(proj)), 10);
         assert_eq!(rows[2].title, "raw c");
         let (rows, total) = project_sessions(&index, None, 10);
         assert_eq!((rows.len(), total), (5, 5));
