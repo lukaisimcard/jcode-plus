@@ -70,6 +70,8 @@ pub mod threads;
 pub mod tokens;
 pub mod usage;
 pub mod zoom;
+#[cfg(all(test, windows))]
+mod pty_reply_tests;
 
 const DIVIDER_PX: f32 = 4.0;
 const CANVAS_MARGIN_PX: f32 = 4.0;
@@ -215,6 +217,8 @@ impl Pane {
             config.debug.ref_test,
         )?;
         let loop_tx = event_loop.channel();
+        // Terminal replies go straight back to this pane's PTY (see `EventProxy::bind_pty`).
+        event_proxy.bind_pty(loop_tx.clone());
         let _io_thread = event_loop.spawn();
         let id = next_pane_id();
         session_store::note_spawn(id, Arc::as_ptr(&terminal) as usize, spawn);
@@ -1070,16 +1074,6 @@ impl Workspace {
             "custom:theme" => {
                 let next = self.profile.theme.next();
                 self.profile.set_builtin_theme(next);
-                self.profile_dirty = true;
-                true
-            },
-            "custom:ui_style" => {
-                self.profile.ui_style = self.profile.ui_style.next();
-                self.profile_dirty = true;
-                true
-            },
-            "custom:terminal_look" => {
-                self.profile.terminal_look = self.profile.terminal_look.next();
                 self.profile_dirty = true;
                 true
             },

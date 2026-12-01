@@ -1003,19 +1003,14 @@ impl StudioProfile {
 }
 
 /// Add `gap` px of line height on top of the user's `font.offset.y`, with half of it as
-/// glyph offset to keep text centered. The last applied result is remembered so a re-apply
-/// (or a fresh config from disk) never stacks the gap twice.
+/// glyph offset to keep text centered. The applied gap is recorded in the config itself, so
+/// a re-apply never stacks it and a fresh config from disk starts from zero.
 fn apply_line_gap(gap: i8, config: &mut UiConfig) {
-    static APPLIED: std::sync::Mutex<Option<(i8, i8, i8)>> = std::sync::Mutex::new(None);
-    let mut applied = APPLIED.lock().unwrap_or_else(|e| e.into_inner());
-    let (oy, gy) = (config.font.offset.y, config.font.glyph_offset.y);
-    let (base_o, base_g) = match *applied {
-        Some((ro, rg, prev)) if ro == oy && rg == gy => (oy - prev, gy - prev / 2),
-        _ => (oy, gy),
-    };
-    config.font.offset.y = base_o.saturating_add(gap);
-    config.font.glyph_offset.y = base_g.saturating_add(gap / 2);
-    *applied = Some((config.font.offset.y, config.font.glyph_offset.y, gap));
+    let prev = config.look_line_gap;
+    config.font.offset.y = config.font.offset.y.saturating_sub(prev).saturating_add(gap);
+    config.font.glyph_offset.y =
+        config.font.glyph_offset.y.saturating_sub(prev / 2).saturating_add(gap / 2);
+    config.look_line_gap = gap;
 }
 
 #[cfg(test)]

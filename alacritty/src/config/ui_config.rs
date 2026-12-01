@@ -80,6 +80,12 @@ pub struct UiConfig {
     #[serde(skip_serializing)]
     pub config_paths: Vec<PathBuf>,
 
+    /// Extra line height (px) the jcode+ Terminal Look added on top of `font.offset.y`, so
+    /// re-applying the look never stacks it. Not user configurable.
+    #[config(skip)]
+    #[serde(skip_serializing)]
+    pub look_line_gap: i8,
+
     /// Regex hints for interacting with terminal content.
     pub hints: Hints,
 

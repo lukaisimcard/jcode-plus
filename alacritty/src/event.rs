@@ -933,6 +933,8 @@ pub enum EventType {
     IpcConfig(IpcConfig),
     #[cfg(unix)]
     IpcGetConfig(Arc<UnixStream>),
+    /// A color / text area size query from a specific pane; the reply goes to that pane's PTY.
+    PaneRequest(TerminalEvent, PaneReplyTx),
     BlinkCursor,
     BlinkCursorTimeout,
     SearchNext,
@@ -2287,6 +2289,20 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
                     self.ctx.message_buffer.push(message);
                     self.ctx.display.pending_update.dirty = true;
                 },
+                EventType::PaneRequest(event, reply) => {
+                    let Some(tx) = reply.0.get() else { return };
+                    let text = match event {
+                        TerminalEvent::ColorRequest(index, format) => {
+                            if index == NamedColor::Cursor as usize {
+                                return;
+                            }
+                            format(self.ctx.display.colors[index].0)
+                        },
+                        TerminalEvent::TextAreaSizeRequest(format) => format(self.ctx.size_info().into()),
+                        _ => return,
+                    };
+                    let _ = tx.send(alacritty_terminal::event_loop::Msg::Input(text.into_bytes().into()));
+                },
                 EventType::Terminal(event) => match event {
                     TerminalEvent::Title(title) => {
                         if !self.ctx.preserve_title && self.ctx.config.window.dynamic_title {
@@ -2513,15 +2529,39 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
     }
 }
 
+/// The PTY input channel of the pane that owns an [`EventProxy`].
+#[derive(Clone, Default)]
+pub struct PaneReplyTx(Arc<std::sync::OnceLock<alacritty_terminal::event_loop::EventLoopSender>>);
+
+impl std::fmt::Debug for PaneReplyTx {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.get().is_some() { "PaneReplyTx(set)" } else { "PaneReplyTx(unset)" })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct EventProxy {
     proxy: EventLoopProxy<Event>,
     window_id: Arc<parking_lot::RwLock<WindowId>>,
+    /// Owning pane's PTY. Terminal replies (cursor position reports, device attributes, mode
+    /// reports) go straight back to it from the PTY thread. Routing them through the UI thread
+    /// wrote them to whichever pane was *active*, where they showed up as typed text like
+    /// `[43;17R` in jcode's prompt, and delayed them past ConPTY's wait during resizes.
+    reply_tx: PaneReplyTx,
 }
 
 impl EventProxy {
     pub fn new(proxy: EventLoopProxy<Event>, window_id: WindowId) -> Self {
-        Self { proxy, window_id: Arc::new(parking_lot::RwLock::new(window_id)) }
+        Self {
+            proxy,
+            window_id: Arc::new(parking_lot::RwLock::new(window_id)),
+            reply_tx: PaneReplyTx::default(),
+        }
+    }
+
+    /// Bind this proxy (and its clones) to its pane's PTY input channel.
+    pub fn bind_pty(&self, tx: alacritty_terminal::event_loop::EventLoopSender) {
+        let _ = self.reply_tx.0.set(tx);
     }
 
     pub fn retarget(&self, window_id: WindowId) {
@@ -2537,7 +2577,23 @@ impl EventProxy {
 
 impl EventListener for EventProxy {
     fn send_event(&self, event: TerminalEvent) {
+        if let TerminalEvent::PtyWrite(text) = &event {
+            if let Some(tx) = self.reply_tx.0.get() {
+                if !text.is_empty() {
+                    let bytes = text.clone().into_bytes();
+                    let _ = tx.send(alacritty_terminal::event_loop::Msg::Input(bytes.into()));
+                }
+                return;
+            }
+        }
         let id = *self.window_id.read();
+        if matches!(event, TerminalEvent::ColorRequest(..) | TerminalEvent::TextAreaSizeRequest(_))
+            && self.reply_tx.0.get().is_some()
+        {
+            let ev = EventType::PaneRequest(event, self.reply_tx.clone());
+            let _ = self.proxy.send_event(Event::new(ev, id));
+            return;
+        }
         let _ = self.proxy.send_event(Event::new(event.into(), id));
     }
 }
