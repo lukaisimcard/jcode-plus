@@ -346,6 +346,7 @@ impl InfoPane {
                 let p = &ctx.profile;
                 let items = [
                     ("Theme Preset", p.theme_label().to_string(), "Cycle T3 Code / Onyx Black / T3 Obsidian / Midnight / Emerald / Ember / Daylight", "custom:theme"),
+                    ("UI Style", p.ui_style.label().to_string(), "Soft: calmer, lower-contrast chrome. Classic: the original look. Terminal colors unchanged", "custom:ui_style"),
                     ("Theme Studio", format!("{} themes", crate::workspace::theme_custom::entries().len()), "Browse, create, edit, import and share custom themes", "custom:theme_studio"),
                     ("Accent Color", p.accent.label().to_string(), "Cycle accent highlight (Theme / Indigo / Cyan / Mint / Amber / Rose / Violet / Pink)", "custom:accent"),
                     ("Terminal Zoom (+)", format!("{:.2} pt", p.terminal_pt()), "Ctrl +/- / Ctrl+0 to reset. Zooms terminal panes only, not the UI", "custom:font_up"),
@@ -686,7 +687,7 @@ impl InfoPane {
             },
             (InfoKind::Sessions, 0) => Icon::Thread,
             (InfoKind::Customize, 0) => match row.payload.as_deref()? {
-                "custom:theme" | "custom:accent" | "custom:theme_studio" => Icon::Theme,
+                "custom:theme" | "custom:accent" | "custom:theme_studio" | "custom:ui_style" => Icon::Theme,
                 "custom:sidebar" | "custom:topbar" | "custom:statusbar" | "custom:headers" => Icon::Views,
                 "custom:icons" => Icon::Skills,
                 "custom:save" => Icon::Save,

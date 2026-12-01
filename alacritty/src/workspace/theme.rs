@@ -530,6 +530,135 @@ impl StudioPalette {
     }
 }
 
+/// Chrome rendering style (Settings "UI Style"). `Classic` is the original high-contrast
+/// look; `Soft` (default) derives a calmer chrome from the same theme palette: lifted,
+/// desaturated surfaces, off-white text, muted accents and subtler borders. Terminal pane
+/// colors are never affected (see `StudioProfile::base_palette`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum UiStyle {
+    Classic,
+    #[default]
+    Soft,
+}
+
+impl UiStyle {
+    pub const ALL: [Self; 2] = [Self::Classic, Self::Soft];
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Classic => Self::Soft,
+            Self::Soft => Self::Classic,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Classic => "Classic",
+            Self::Soft => "Soft",
+        }
+    }
+
+    /// Apply this style to a theme palette (identity for `Classic`).
+    pub fn apply(self, p: StudioPalette) -> StudioPalette {
+        match self {
+            Self::Classic => p,
+            Self::Soft => soften(p),
+        }
+    }
+}
+
+/// WCAG relative luminance.
+pub fn luminance(c: Rgb) -> f32 {
+    let ch = |v: u8| {
+        let v = v as f32 / 255.0;
+        if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * ch(c.r) + 0.7152 * ch(c.g) + 0.0722 * ch(c.b)
+}
+
+/// WCAG contrast ratio (1..21).
+pub fn contrast(a: Rgb, b: Rgb) -> f32 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+fn desaturate(c: Rgb, t: f32) -> Rgb {
+    let g = (0.299 * c.r as f32 + 0.587 * c.g as f32 + 0.114 * c.b as f32).round() as u8;
+    mix(c, Rgb::new(g, g, g), t)
+}
+
+/// Move `fg` toward `toward` until it reaches `min` contrast against every color in `bgs`.
+fn ensure_contrast(fg: Rgb, toward: Rgb, bgs: &[Rgb], min: f32) -> Rgb {
+    let ok = |c: Rgb| bgs.iter().all(|bg| contrast(c, *bg) >= min);
+    (0..=20).map(|i| mix(fg, toward, i as f32 / 20.0)).find(|c| ok(*c)).unwrap_or(toward)
+}
+
+/// Calm "Soft" chrome derived from any theme palette. `pane_bg` (the terminal background)
+/// is kept, and `window_bg` too when it matches it, so panes show no seams.
+fn soften(p: StudioPalette) -> StudioPalette {
+    let (base, ink_end) = if p.is_light {
+        (Rgb::new(0xe9, 0xea, 0xed), Rgb::new(0x10, 0x12, 0x16))
+    } else {
+        (Rgb::new(0x1f, 0x21, 0x27), Rgb::new(0xf0, 0xf1, 0xf3))
+    };
+    let surf = |c: Rgb| desaturate(mix(c, base, if p.is_light { 0.35 } else { 0.42 }), 0.35);
+    let mut s = p;
+    if p.window_bg != p.pane_bg {
+        s.window_bg = surf(p.window_bg);
+    }
+    s.sidebar_bg = surf(p.sidebar_bg);
+    s.topbar_bg = surf(p.topbar_bg);
+    s.statusbar_bg = surf(p.statusbar_bg);
+    s.pane_header_bg = surf(p.pane_header_bg);
+    s.pill_bg = surf(p.pill_bg);
+    s.pill_active_bg = surf(p.pill_active_bg);
+    s.border = mix(surf(p.border), s.topbar_bg, 0.4);
+    s.border_focus = mix(desaturate(p.border_focus, 0.4), s.topbar_bg, 0.3);
+
+    let bgs = [s.window_bg, s.sidebar_bg, s.topbar_bg, s.statusbar_bg, s.pane_header_bg, s.pill_bg, s.pill_active_bg];
+    let text = mix(p.text_primary, s.sidebar_bg, 0.12);
+    s.text_primary = ensure_contrast(text, ink_end, &bgs, 7.0);
+    let muted = desaturate(p.text_muted, 0.3);
+    s.text_muted = ensure_contrast(muted, s.text_primary, &bgs, 4.5);
+    let soft_accent = |c: Rgb| {
+        let c = mix(desaturate(c, 0.32), s.sidebar_bg, 0.1);
+        ensure_contrast(c, s.text_primary, &bgs, 4.5)
+    };
+    s.accent = soft_accent(p.accent);
+    s.accent_alt = soft_accent(p.accent_alt);
+    s.success = soft_accent(p.success);
+    s.warning = soft_accent(p.warning);
+    s.danger = soft_accent(p.danger);
+
+    let st = &mut s.style;
+    if st.glossy {
+        for c in [
+            &mut st.bar_top,
+            &mut st.bar_bottom,
+            &mut st.status_top,
+            &mut st.status_bottom,
+            &mut st.side_top,
+            &mut st.side_bottom,
+            &mut st.button_top,
+            &mut st.button_bottom,
+            &mut st.hover_bottom,
+            &mut st.active_bottom,
+            &mut st.primary_top,
+            &mut st.primary_bottom,
+            &mut st.active_border,
+            &mut st.outer_border,
+        ] {
+            *c = desaturate(*c, 0.3);
+        }
+        st.gloss_alpha *= 0.5;
+        st.edge_alpha *= 0.6;
+        st.outer_border_alpha *= 0.7;
+        st.active_border_alpha *= 0.8;
+        st.text_shadow = false;
+    }
+    s
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum AccentOverride {
     #[default]
@@ -618,6 +747,8 @@ pub struct StudioProfile {
     pub last_effort: Option<String>,
     /// Chrome icon style (Settings "Icons"); older configs default to Symbols.
     pub icons: crate::workspace::icons::IconStyle,
+    /// Chrome style (Settings "UI Style"): Soft (default) or Classic.
+    pub ui_style: UiStyle,
     /// Keyboard shortcut overrides: action id -> chords ("Ctrl+Shift+T"); empty = unbound.
     /// Actions not listed use their defaults (Settings "Keyboard Shortcuts").
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -661,6 +792,7 @@ impl Default for StudioProfile {
             last_model: None,
             last_effort: None,
             icons: crate::workspace::icons::IconStyle::Symbols,
+            ui_style: UiStyle::default(),
             keybinds: Default::default(),
             restore_workspace: true,
             auto_update: true,
@@ -723,7 +855,14 @@ impl StudioProfile {
         Ok(path)
     }
 
+    /// Chrome palette: the theme palette with the selected `UiStyle` applied. All chrome
+    /// colors route through here.
     pub fn palette(&self) -> StudioPalette {
+        self.ui_style.apply(self.base_palette())
+    }
+
+    /// Theme palette without the UI style (drives terminal pane colors).
+    pub fn base_palette(&self) -> StudioPalette {
         let mut p = match self.custom_def() {
             Some(def) => def.palette,
             None => self.theme.palette(),
@@ -764,7 +903,7 @@ impl StudioProfile {
     }
 
     pub fn apply_to_ui_config(&self, config: &mut UiConfig) {
-        let pal = self.palette();
+        let pal = self.base_palette();
         config.window.opacity = Percentage::new(self.effective_opacity());
         config.window.blur = pal.style.window_blur;
         Self::apply_style_colors(&pal, self.custom_def(), config);
@@ -798,6 +937,32 @@ impl StudioProfile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ui_style_soft_is_calm_readable_and_classic_is_identity() {
+        let old: StudioProfile = toml::from_str("").unwrap();
+        assert_eq!(old.ui_style, UiStyle::Soft);
+        for t in StudioThemeId::ALL {
+            let base = t.palette();
+            assert_eq!(UiStyle::Classic.apply(base), base, "{t:?}");
+            let s = UiStyle::Soft.apply(base);
+            assert_eq!(s.pane_bg, base.pane_bg, "{t:?} terminal bg untouched");
+            for bg in [s.sidebar_bg, s.topbar_bg, s.statusbar_bg, s.pill_bg, s.pill_active_bg] {
+                assert_ne!(bg, Rgb::new(0, 0, 0), "{t:?}");
+                assert_ne!(bg, Rgb::new(0xff, 0xff, 0xff), "{t:?}");
+                assert!(contrast(s.text_primary, bg) >= 7.0, "{t:?}");
+                assert!(contrast(s.text_muted, bg) >= 4.5, "{t:?}");
+                assert!(contrast(s.accent, bg) >= 4.5, "{t:?}");
+            }
+            assert!(contrast(s.text_primary, s.sidebar_bg) <= contrast(base.text_primary, base.sidebar_bg) + 0.01, "{t:?}");
+        }
+        let mut p = StudioProfile { ui_style: UiStyle::Classic, ..Default::default() };
+        assert_eq!(p.palette(), p.base_palette());
+        let text = toml::to_string_pretty(&p).unwrap();
+        assert!(text.contains("ui_style = \"Classic\""));
+        p.ui_style = p.ui_style.next();
+        assert_eq!(toml::from_str::<StudioProfile>(&toml::to_string_pretty(&p).unwrap()).unwrap().ui_style, UiStyle::Soft);
+    }
 
     #[test]
     fn theme_cycle_visits_every_theme_once() {

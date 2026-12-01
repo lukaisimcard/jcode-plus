@@ -1080,6 +1080,11 @@ impl Workspace {
                 self.profile_dirty = true;
                 true
             },
+            "custom:ui_style" => {
+                self.profile.ui_style = self.profile.ui_style.next();
+                self.profile_dirty = true;
+                true
+            },
             "custom:accent" => {
                 self.profile.accent = self.profile.accent.next();
                 self.profile_dirty = true;

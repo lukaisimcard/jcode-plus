@@ -2013,9 +2013,9 @@ mod tests {
         // Unresolved (theme file missing): label still shows the name, palette is the root.
         assert!(back.custom_def().is_none());
         assert_eq!(back.theme_label(), "Neon");
-        assert_eq!(back.palette(), StudioThemeId::WarmEmber.palette());
+        assert_eq!(back.base_palette(), StudioThemeId::WarmEmber.palette());
         // Resolved: the custom palette applies.
-        assert_eq!(p.palette().accent, Rgb::new(9, 8, 7));
+        assert_eq!(p.base_palette().accent, Rgb::new(9, 8, 7));
 
         // Profile equality follows the theme revision (broadcast loop guard).
         let mut q = p.clone();
