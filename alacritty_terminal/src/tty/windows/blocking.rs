@@ -192,6 +192,7 @@ impl<W: Write + Send + 'static> UnblockedWriter<W> {
         let thread_interest = interest.clone();
         spawn_named("alacritty-tty-writer-thread", move || {
             let mut carry: Option<Vec<u8>> = None;
+            let mut gate = BacklogGate::default();
             // Ends when the `UnblockedWriter` (and with it the sender) is dropped.
             while let Some(mut chunk) = carry.take().or_else(|| receiver.recv().ok()) {
                 // Coalesce whatever else is queued so bursts go out together, but never past
@@ -214,15 +215,20 @@ impl<W: Write + Send + 'static> UnblockedWriter<W> {
                 let mut result = Ok(());
                 while !rest.is_empty() && result.is_ok() {
                     let n = pipe_write_len(rest);
-                    let deadline = Instant::now() + BACKLOG_WAIT;
                     let waited = Instant::now();
-                    while backlog().is_some_and(|queued| queued + n > MAX_PIPE_WRITE)
+                    let deadline = waited + BACKLOG_WAIT;
+                    let mut before = backlog();
+                    gate.first_reading(before);
+                    while gate.queued(before).is_some_and(|queued| queued + n > MAX_PIPE_WRITE)
                         && Instant::now() < deadline
                     {
                         thread::sleep(Duration::from_millis(1));
+                        before = backlog();
                     }
                     crate::perf::record("pty_write_wait", waited.elapsed());
                     result = sink.write_all(&rest[..n]).and_then(|_| sink.flush());
+                    let after = backlog();
+                    gate.after_write(before, after);
                     rest = &rest[n..];
                 }
                 thread_pending.fetch_sub(len, Ordering::AcqRel);
@@ -286,6 +292,58 @@ const MAX_PIPE_WRITE: usize = 4096;
 
 /// Longest a write waits for ConPTY to drain the pipe before going out anyway.
 const BACKLOG_WAIT: Duration = Duration::from_millis(250);
+
+/// Separates bytes really queued in ConPTY's input pipe from conhost's own pending read.
+///
+/// The pipe file system counts a reader's outstanding `ReadFile` against the writer's quota, so
+/// an idle conhost blocked in its 4 KiB read makes an empty pipe look full (measured: the quota
+/// reads either 0 or exactly 4096 between keystrokes). Without telling the two apart keystrokes
+/// waited the full [`BACKLOG_WAIT`] (pty_write_wait p95 251 ms with JCODE_PLUS_PERF).
+///
+/// A full-quota reading is therefore always treated as idle, not only when the very first reading
+/// happened to catch conhost in its read (it often reads 0 then, which left every later write
+/// waiting). A pipe genuinely stuffed with 4 KiB of unread input is indistinguishable, but then
+/// `write_all` blocks until conhost reads anyway.
+#[derive(Debug)]
+struct BacklogGate {
+    /// Backlog reported while the pipe is empty and conhost is waiting in a read.
+    idle: Option<usize>,
+    /// Whether a reading was taken before anything was written.
+    primed: bool,
+}
+
+impl Default for BacklogGate {
+    fn default() -> Self {
+        Self { idle: Some(MAX_PIPE_WRITE), primed: false }
+    }
+}
+
+impl BacklogGate {
+    /// Nothing has been written yet, so a non-zero first reading is conhost's read.
+    fn first_reading(&mut self, raw: Option<usize>) {
+        if !self.primed {
+            self.primed = true;
+            if let Some(q) = raw.filter(|&q| q > 0) {
+                self.idle = Some(q);
+            }
+        }
+    }
+
+    /// Bytes written but not yet read by conhost.
+    fn queued(&self, raw: Option<usize>) -> Option<usize> {
+        raw.map(|q| if q >= MAX_PIPE_WRITE || Some(q) == self.idle { 0 } else { q })
+    }
+
+    /// A write that left the reading unchanged went straight into a pending read that conhost
+    /// then reposted, so that reading is the idle one (conhost may change its read size).
+    fn after_write(&mut self, before: Option<usize>, after: Option<usize>) {
+        if let (Some(b), Some(a)) = (before, after) {
+            if a == b && a > 0 {
+                self.idle = Some(a);
+            }
+        }
+    }
+}
 
 /// Length of the next pipe write for `buf`: all of it when it fits, otherwise the longest prefix
 /// within [`MAX_PIPE_WRITE`] that ends right before an ESC (or, failing that, on a UTF-8
@@ -392,6 +450,54 @@ mod tests {
             assert_eq!(chunk.first(), Some(&0x1b));
             assert!(matches!(chunk.last(), Some(b'M' | b'R')), "{:?}", chunk.last());
         }
+    }
+
+    #[test]
+    fn full_quota_is_idle_even_when_first_reading_was_empty() {
+        let mut gate = BacklogGate::default();
+        // Conhost had not posted its read yet when the first write went out.
+        gate.first_reading(Some(0));
+        // Later it sits in its 4 KiB read between keystrokes.
+        assert_eq!(gate.queued(Some(4096)), Some(0));
+        assert_eq!(gate.queued(Some(0)), Some(0));
+        assert_eq!(gate.queued(Some(300)), Some(300));
+    }
+
+    #[test]
+    fn pending_read_is_not_backlog() {
+        let mut gate = BacklogGate::default();
+        // Idle conhost: its 4 KiB read shows up as a full pipe.
+        gate.first_reading(Some(4096));
+        assert_eq!(gate.queued(Some(4096)), Some(0));
+        // Real data on top of that (conhost busy, no read posted) still counts.
+        assert_eq!(gate.queued(Some(300)), Some(300));
+        // Later readings never re-prime.
+        gate.first_reading(Some(17));
+        assert_eq!(gate.queued(Some(17)), Some(17));
+        // A write swallowed by a smaller pending read teaches the new idle value.
+        gate.after_write(Some(1024), Some(1024));
+        assert_eq!(gate.queued(Some(1024)), Some(0));
+        // A write that stayed queued teaches nothing.
+        gate.after_write(Some(0), Some(5));
+        assert_eq!(gate.queued(Some(5)), Some(5));
+    }
+
+    #[test]
+    fn idle_pipe_does_not_delay_writes() {
+        let rec = Recorder::default();
+        // Backlog stuck at a full quota, as an idle conhost reports it.
+        let mut w = UnblockedWriter::with_backlog(rec.clone(), 1024, || Some(MAX_PIPE_WRITE));
+        let start = Instant::now();
+        for b in b"typing" {
+            assert_eq!(w.try_write(&[*b]), 1);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while w.pending.load(Ordering::Acquire) != 0 {
+                assert!(Instant::now() < deadline, "writer did not drain");
+                thread::yield_now();
+            }
+        }
+        assert!(start.elapsed() < BACKLOG_WAIT, "{:?}", start.elapsed());
+        assert_eq!(rec.0.lock().unwrap().concat(), b"typing");
     }
 
     #[test]
