@@ -74,6 +74,10 @@ pub struct SidebarOpts {
     pub hover: Option<(f32, f32)>,
     /// Unix seconds, for session ages.
     pub now_secs: u64,
+    /// The top bar shows its own `+ New thread`: hide the sidebar CTA / rail button.
+    pub topbar_new_thread: bool,
+    /// The status bar shows Settings: hide the VIEWS Settings row / rail button.
+    pub statusbar_settings: bool,
 }
 
 impl SidebarOpts {
@@ -376,11 +380,11 @@ impl SidebarLayout {
         let hover_bg = pal.hover_on(pal.sidebar_bg);
         let text_y = |y: f32, h: f32| (y + (h - cell_h) * 0.5).round().max(y + 1.0);
 
-        // Primary CTA button `+ New Thread`, with a collapse chevron button to its right.
+        // Primary CTA `+ New Thread`, only when the top bar is not already showing its own
+        // `+ New thread` button (one control per action).
         let cta_h = (cell_h + 8.0).round().max(24.0);
-        if cur_y + cta_h < limit_y {
-            let chev_w = cta_h;
-            let cta_rect = PaneRect::new(pad_x, cur_y, (inner_w - chev_w - 4.0).max(20.0), cta_h);
+        if !opts.topbar_new_thread && cur_y + cta_h < limit_y {
+            let cta_rect = PaneRect::new(pad_x, cur_y, inner_w, cta_h);
             if st.glossy {
                 // Aero style hook: glossy primary button (theme-driven fill).
                 chrome::glass_button(rects, cta_rect, chrome::GlassState::Primary, st);
@@ -411,32 +415,34 @@ impl SidebarLayout {
                 bg: pal.pill_active_bg,
             });
             self.zones.push(HitZone { rect: cta_rect, hit: SidebarHit::NewSession });
-
-            let chev = PaneRect::new(pad_x + inner_w - chev_w, cur_y, chev_w, cta_h);
-            let inner = if is_hover(opts.hover, chev) { hover_bg } else { pal.sidebar_bg };
-            if st.glossy {
-                let state = if is_hover(opts.hover, chev) { chrome::GlassState::Hover } else { chrome::GlassState::Idle };
-                chrome::glass_button(rects, chev, state, st);
-            } else {
-                chrome::rounded_outline(rects, chev, pal.border, inner);
-            }
-            text.push(OverlayTextLine {
-                x: (chev.x + (chev_w - cell_w) * 0.5).round(),
-                y: text_y(cur_y, cta_h),
-                text: Icon::CollapseSidebar.glyph().into(),
-                fg: pal.text_muted,
-                bg: inner,
-            });
-            self.zones.push(HitZone { rect: chev, hit: SidebarHit::ToggleCollapse });
             cur_y += cta_h + 10.0;
         }
 
-        // Scrollable section list below the pinned CTA (theme lives in the status bar and
-        // Settings, so there is no footer). Sections are laid out in content space (as if
-        // scroll were 0, with no height limit), then shifted by the scroll offset and clipped
-        // to the viewport; hit zones follow the same mapping.
+        // Pinned footer: a quiet `<< Collapse` row that folds the sidebar to the icon rail.
+        let foot_h = (cell_h + 8.0).round().max(24.0);
+        let foot = PaneRect::new(pad_x, (ay + ah - foot_h - 6.0).round(), inner_w, foot_h);
+        {
+            let hovered = is_hover(opts.hover, foot);
+            let bg = if hovered { hover_bg } else { pal.sidebar_bg };
+            if hovered {
+                chrome::rounded_rect(rects, foot, bg);
+            }
+            chrome::fill(rects, PaneRect::new(foot.x, foot.y - 4.0, foot.width, 1.0), pal.border);
+            text.push(OverlayTextLine {
+                x: (foot.x + 6.0).round(),
+                y: text_y(foot.y, foot_h),
+                text: icons::labeled(Icon::CollapseSidebar.glyph(), "Collapse", max_chars),
+                fg: if hovered { pal.text_primary } else { pal.text_faint() },
+                bg,
+            });
+            self.zones.push(HitZone { rect: foot, hit: SidebarHit::ToggleCollapse });
+        }
+
+        // Scrollable section list between the pinned CTA and the footer. Sections are laid out
+        // in content space (as if scroll were 0, with no height limit), then shifted by the
+        // scroll offset and clipped to the viewport; hit zones follow the same mapping.
         let view_top = cur_y;
-        let view_bottom = (ay + ah - 8.0).round().max(view_top);
+        let view_bottom = (foot.y - 8.0).round().max(view_top);
         let view = PaneRect::new(ax, view_top, (aw - 1.0).max(0.0), view_bottom - view_top);
         let (r0, t0, z0) = (rects.len(), text.len(), self.zones.len());
         self.view_h = view.height;
@@ -622,6 +628,10 @@ impl SidebarLayout {
                     ("Settings", InfoKind::Customize, Icon::Settings),
                     ("Shortcuts", InfoKind::Shortcuts, Icon::Shortcuts),
                 ];
+                // Settings already has a status bar button; list it here only without one.
+                let views = views
+                    .into_iter()
+                    .filter(|(_, k, _)| !(opts.statusbar_settings && *k == InfoKind::Customize));
                 for (label, kind, icon) in views {
                     if cur_y + row_h >= limit_y {
                         break;
@@ -689,7 +699,7 @@ impl SidebarLayout {
 
         // Frutiger style hook: a few soft bubbles in the free space under the list.
         if st.bubbles && self.content_h - scroll < self.view_h - 36.0 {
-            let by = (ay + ah - 22.0).round();
+            let by = (foot.y - 22.0).round();
             for (dx, dy, d, c) in [(0.70, 0.0, 14.0, st.glow), (0.84, -9.0, 9.0, st.primary_top), (0.93, 2.0, 6.0, st.glow)] {
                 chrome::bubble(rects, pad_x + inner_w * dx, by + dy, d, c, 0.55);
             }
@@ -901,8 +911,11 @@ impl SidebarLayout {
         let bottom = ay + ah - btn - 8.0;
         icon(&mut self.zones, rects, text, y, Icon::ExpandSidebar.glyph(), SidebarHit::ToggleCollapse, false);
         y += step;
-        icon(&mut self.zones, rects, text, y, Icon::NewThread.glyph(), SidebarHit::NewSession, true);
-        y += step + 8.0;
+        if !opts.topbar_new_thread {
+            icon(&mut self.zones, rects, text, y, Icon::NewThread.glyph(), SidebarHit::NewSession, true);
+            y += step;
+        }
+        y += 8.0;
         for s in SidebarSection::ALL {
             if s == SidebarSection::Active && self.agents.is_empty() {
                 continue;
@@ -912,6 +925,9 @@ impl SidebarLayout {
             }
             icon(&mut self.zones, rects, text, y, section_icon(s).glyph(), SidebarHit::ExpandTo(s), false);
             y += step;
+        }
+        if opts.statusbar_settings {
+            return;
         }
         chrome::fill(rects, PaneRect::new(bx, (bottom - 5.0).round(), btn, 1.0), pal.border);
         icon(
@@ -976,6 +992,31 @@ mod tests {
         assert!(!text.iter().any(|l| l.text.ends_with(" Settings")));
         assert!(text.iter().any(|l| l.text.ends_with("VIEWS")));
         assert!(sb.zones.iter().any(|z| z.hit == SidebarHit::ToggleCollapse));
+    }
+
+    #[test]
+    fn controls_shown_elsewhere_are_not_duplicated() {
+        let has_hit = |sb: &SidebarLayout, h: &SidebarHit| sb.zones.iter().any(|z| z.hit == *h);
+        let settings = SidebarHit::OpenView(InfoKind::Customize);
+        // Bare window (no top bar / status bar): the sidebar carries New Thread and Settings.
+        let (sb, text) = build(220.0, &SidebarOpts::default());
+        assert!(has_hit(&sb, &SidebarHit::NewSession) && has_hit(&sb, &settings));
+        assert!(text.iter().any(|l| l.text.ends_with("Collapse")));
+        assert!(!text.iter().any(|l| l.text.contains("Theme:")));
+        // With the top bar's `+ New thread` and the status bar's Settings: neither repeats here,
+        // and the collapse control lives in the footer.
+        let opts = SidebarOpts { topbar_new_thread: true, statusbar_settings: true, ..Default::default() };
+        for w in [220.0, sidebar_geom::RAIL_W] {
+            let (sb, text) = build(w, &opts);
+            assert!(!has_hit(&sb, &SidebarHit::NewSession), "{w}");
+            assert!(!has_hit(&sb, &settings), "{w}");
+            assert!(has_hit(&sb, &SidebarHit::ToggleCollapse), "{w}");
+            assert!(!text.iter().any(|l| l.text.ends_with("New Thread")));
+        }
+        let (sb, _) = build(220.0, &opts);
+        let foot = sb.zones.iter().find(|z| z.hit == SidebarHit::ToggleCollapse).unwrap().rect;
+        assert!(foot.y > 600.0, "collapse is pinned at the bottom: {}", foot.y);
+        assert!(has_hit(&sb, &SidebarHit::OpenView(InfoKind::Shortcuts)));
     }
 
     #[test]

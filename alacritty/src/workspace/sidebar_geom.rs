@@ -379,6 +379,8 @@ impl Workspace {
             edge_active: self.sidebar_ui.edge_hover || self.sidebar_ui.dragging(),
             hover: self.hover_pos,
             now_secs: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
+            topbar_new_thread: self.tab_bar_visible(),
+            statusbar_settings: self.profile.show_status_bar,
         }
     }
 
