@@ -43,6 +43,7 @@ pub mod dictation;
 pub mod dropdown;
 pub mod effort_picker;
 pub mod harness;
+pub mod harness_attach;
 pub mod harness_panel;
 pub mod history;
 pub mod ext_views;

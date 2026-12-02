@@ -40,6 +40,7 @@ use crate::workspace::layout::{PaneId, PaneRect};
 use crate::workspace::stop_queue::enter_bytes;
 use crate::workspace::theme::StudioPalette;
 use crate::workspace::ext_views::{screen_usage, Meter};
+use crate::workspace::harness_attach::{self, Clip};
 use crate::workspace::harness_panel::{self, MIN_MAIN_COLS, PANEL_COLS};
 use crate::workspace::{session_store, usage, PaneKind, Workspace, WorkspaceInputResult};
 
@@ -102,7 +103,19 @@ pub enum ToolState {
 pub enum Item {
     User(String),
     Assistant(String),
-    Tool { name: String, detail: String, state: ToolState },
+    /// Model reasoning (Anthropic thinking, OpenAI reasoning summaries, reasoning traces).
+    Thinking(String),
+    /// System-injected user-role message (background task, DM, reminder): a compact card.
+    Notice { label: String, text: String },
+    Tool {
+        name: String,
+        detail: String,
+        state: ToolState,
+        /// First meaningful line of the result (error line for failures).
+        result: String,
+        /// Wall time reported by jcode for the result message.
+        ms: Option<u64>,
+    },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -122,7 +135,13 @@ struct CMsg {
     texts: Vec<String>,
     images: usize,
     tools: Vec<(String, String, String)>,
-    results: Vec<(String, bool)>,
+    /// (tool_use_id, is_error, snippet)
+    results: Vec<(String, bool, String)>,
+    thinking: Vec<String>,
+    /// `<system-reminder>` bodies (shown only when the message has no real text).
+    reminders: Vec<String>,
+    display_role: Option<String>,
+    ms: Option<u64>,
 }
 
 #[derive(Deserialize, Default)]
@@ -161,6 +180,8 @@ struct RawMsg {
     display_role: Option<String>,
     #[serde(default, deserialize_with = "de_blocks")]
     content: Vec<RawBlock>,
+    #[serde(default)]
+    tool_duration_ms: Option<u64>,
 }
 
 #[derive(Deserialize, Default)]
@@ -181,6 +202,10 @@ struct RawBlock {
     is_error: Option<bool>,
     #[serde(default)]
     content: Option<serde_json::Value>,
+    #[serde(default)]
+    thinking: Option<String>,
+    #[serde(default)]
+    summary: Option<serde_json::Value>,
 }
 
 /// `content` is normally a block list; accept a bare string (or null) too.
@@ -244,32 +269,81 @@ fn tool_detail(input: Option<&serde_json::Value>) -> String {
     String::new()
 }
 
-fn result_is_error(b: &RawBlock) -> bool {
-    if b.is_error == Some(true) {
-        return true;
-    }
-    let text = match b.content.as_ref() {
+fn result_text(b: &RawBlock) -> &str {
+    match b.content.as_ref() {
         Some(serde_json::Value::String(s)) => s.as_str(),
         Some(serde_json::Value::Array(a)) => {
             a.first().and_then(|v| v.get("text")).and_then(|v| v.as_str()).unwrap_or("")
         },
         _ => "",
-    };
-    let t = text.trim_start();
+    }
+}
+
+fn result_is_error(b: &RawBlock) -> bool {
+    if b.is_error == Some(true) {
+        return true;
+    }
+    let t = result_text(b).trim_start();
     t.starts_with("Error:") || t.starts_with("error:") || t.starts_with("Error executing")
 }
 
+/// One-line summary of a tool result: the error line for failures, otherwise the first
+/// line that says something (skipping jcode's `[tool timing: ...]` preamble and fences).
+fn result_snippet(text: &str, err: bool) -> String {
+    let mut lines = text.lines().map(str::trim).filter(|l| {
+        !l.is_empty() && !l.starts_with("[tool timing") && !l.starts_with("```") && !l.starts_with("---")
+    });
+    let pick = if err {
+        let all: Vec<&str> = lines.collect();
+        all.iter().find(|l| l.to_ascii_lowercase().contains("error")).or(all.first()).copied()
+    } else {
+        lines.next()
+    };
+    one_line(pick.unwrap_or(""), 160)
+}
+
+/// Strip `<system-reminder>` tags and return the inner text.
+fn strip_reminder(t: &str) -> String {
+    t.replace("<system-reminder>", "").replace("</system-reminder>", "").trim().to_string()
+}
+
 fn compact(m: RawMsg) -> Option<CMsg> {
-    if m.display_role.as_deref() == Some("system") {
-        return None;
-    }
-    let mut c = CMsg { id: m.id, role: m.role, ..Default::default() };
+    let mut c = CMsg { id: m.id, role: m.role, display_role: m.display_role, ms: m.tool_duration_ms, ..Default::default() };
     for b in m.content {
         match b.kind.as_str() {
             "text" => {
                 let t = b.text.as_deref().map(str::trim).unwrap_or("");
-                if !t.is_empty() && !t.starts_with("<system-reminder>") {
+                if t.starts_with("<system-reminder>") {
+                    c.reminders.push(clip(&strip_reminder(t), MAX_TEXT));
+                } else if !t.is_empty() {
                     c.texts.push(clip(t, MAX_TEXT));
+                }
+            },
+            "anthropic_thinking" | "thinking" => {
+                let t = b.thinking.as_deref().or(b.text.as_deref()).map(str::trim).unwrap_or("");
+                if !t.is_empty() {
+                    c.thinking.push(clip(t, MAX_TEXT));
+                }
+            },
+            "reasoning" | "reasoning_trace" => {
+                let t = b.text.as_deref().map(str::trim).unwrap_or("");
+                if !t.is_empty() {
+                    c.thinking.push(clip(t, MAX_TEXT));
+                }
+            },
+            "open_a_i_reasoning" | "openai_reasoning" | "open_ai_reasoning" => {
+                let parts: Vec<String> = match b.summary.as_ref() {
+                    Some(serde_json::Value::Array(a)) => a
+                        .iter()
+                        .filter_map(|v| v.as_str().or_else(|| v.get("text").and_then(|t| t.as_str())))
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect(),
+                    Some(serde_json::Value::String(s)) if !s.trim().is_empty() => vec![s.trim().to_string()],
+                    _ => Vec::new(),
+                };
+                if !parts.is_empty() {
+                    c.thinking.push(clip(&parts.join("\n\n"), MAX_TEXT));
                 }
             },
             "image" => c.images += 1,
@@ -279,12 +353,70 @@ fn compact(m: RawMsg) -> Option<CMsg> {
             },
             "tool_result" => {
                 let err = result_is_error(&b);
-                c.results.push((b.tool_use_id.unwrap_or_default(), err));
+                let snip = result_snippet(result_text(&b), err);
+                c.results.push((b.tool_use_id.unwrap_or_default(), err, snip));
             },
             _ => {},
         }
     }
     Some(c)
+}
+
+/// Notice card label for a user-role message jcode injected (None: a real user prompt).
+fn notice_label(display_role: Option<&str>, text: &str) -> Option<String> {
+    match display_role {
+        Some("background_task") => return Some("Background task".into()),
+        Some("file_activity") => return Some("File activity".into()),
+        Some("system") => {},
+        _ => {},
+    }
+    // `[2026-12-02T02:37:45.963Z] DM from ox: ...`
+    let body = strip_timestamp(text);
+    if let Some(rest) = body.strip_prefix("DM from ") {
+        let who = rest.split([':', ' ']).next().unwrap_or("").trim();
+        return Some(if who.is_empty() { "DM".into() } else { format!("DM from {who}") });
+    }
+    let lower = body.trim_start_matches(['*', '_', '[', ' ']).to_ascii_lowercase();
+    if lower.starts_with("background task") {
+        return Some("Background task".into());
+    }
+    if lower.starts_with("no output captured yet") {
+        return Some("Background task".into());
+    }
+    if lower.starts_with("you have ") && lower.contains("incomplete todo") {
+        return Some("Todo reminder".into());
+    }
+    if lower.starts_with("attached image associated with") {
+        return Some("Tool image".into());
+    }
+    if lower.starts_with("channel message") || lower.starts_with("broadcast from") || lower.starts_with("swarm ") {
+        return Some("Swarm".into());
+    }
+    if display_role == Some("system") {
+        return Some("System".into());
+    }
+    None
+}
+
+/// Drop a leading `[timestamp] ` some injected messages carry.
+fn strip_timestamp(t: &str) -> &str {
+    let t = t.trim_start();
+    if let Some(rest) = t.strip_prefix('[') {
+        if let Some(end) = rest.find("] ") {
+            let stamp = &rest[..end];
+            if stamp.len() >= 10 && stamp.as_bytes()[..4].iter().all(u8::is_ascii_digit) {
+                return rest[end + 2..].trim_start();
+            }
+        }
+    }
+    t
+}
+
+/// Card body: markdown emphasis removed, a little shorter than a bubble.
+fn notice_text(text: &str) -> String {
+    let t = strip_timestamp(text);
+    let t = t.strip_prefix("DM from ").map_or(t, |r| r.split_once(':').map_or(r, |(_, b)| b.trim_start()));
+    clip(&t.replace("**", "").replace("`", ""), 4000)
 }
 
 /// Build timeline items from transcript messages (deduplicated by message id).
@@ -298,26 +430,40 @@ fn build_items<'a>(msgs: impl IntoIterator<Item = &'a CMsg>) -> Vec<Item> {
                 continue;
             }
         }
-        for (id, err) in &m.results {
+        for (id, err, snip) in &m.results {
             if let Some(&i) = tool_at.get(id) {
-                if let Some(Item::Tool { state, .. }) = items.get_mut(i) {
+                if let Some(Item::Tool { state, result, ms, .. }) = items.get_mut(i) {
                     *state = if *err { ToolState::Err } else { ToolState::Ok };
+                    *result = snip.clone();
+                    // jcode records one duration per result message: exact for single calls.
+                    if m.results.len() == 1 {
+                        *ms = m.ms;
+                    }
                 }
             }
         }
         let text = m.texts.join("\n\n");
         match m.role.as_str() {
             "user" => {
-                if !text.is_empty() || m.images > 0 {
+                let label = notice_label(m.display_role.as_deref(), &text);
+                if let Some(label) = label.filter(|_| !text.is_empty()) {
+                    items.push(Item::Notice { label, text: notice_text(&text) });
+                } else if !text.is_empty() || m.images > 0 {
                     let mut t = text;
                     if m.images > 0 {
                         let tag = if m.images == 1 { "[image]".to_string() } else { format!("[{} images]", m.images) };
                         t = if t.is_empty() { tag } else { format!("{t}\n{tag}") };
                     }
                     items.push(Item::User(t));
+                } else if let Some(r) = m.reminders.iter().find(|r| !r.is_empty()) {
+                    // A message that is only injected context (no prompt of its own).
+                    items.push(Item::Notice { label: "System reminder".into(), text: notice_text(r) });
                 }
             },
             "assistant" => {
+                for t in &m.thinking {
+                    items.push(Item::Thinking(t.clone()));
+                }
                 if !text.is_empty() {
                     items.push(Item::Assistant(text));
                 }
@@ -325,7 +471,13 @@ fn build_items<'a>(msgs: impl IntoIterator<Item = &'a CMsg>) -> Vec<Item> {
                     if !id.is_empty() {
                         tool_at.insert(id.clone(), items.len());
                     }
-                    items.push(Item::Tool { name: name.clone(), detail: detail.clone(), state: ToolState::Running });
+                    items.push(Item::Tool {
+                        name: name.clone(),
+                        detail: detail.clone(),
+                        state: ToolState::Running,
+                        result: String::new(),
+                        ms: None,
+                    });
                 }
             },
             _ => {},
@@ -549,23 +701,58 @@ pub enum Style {
     Heading,
     Code,
     Tool(ToolState),
+    /// Dim result snippet under a tool line.
+    ToolOut(ToolState),
+    /// Body line of an expanded thinking block.
+    Thinking,
+    /// Clickable header of a collapsible block (`true`: expanded).
+    Fold(FoldKind, bool),
+    /// Body line of an expanded notice card.
+    Notice,
     Blank,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FoldKind {
+    Thinking,
+    /// A run of tool calls; the state is the worst one (Running > Err > Ok).
+    Tools(ToolState),
+    Notice,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Line {
     pub text: String,
-    /// Tool name (Tool lines), drawn before `text`.
+    /// Tool name (Tool lines) or block title (Fold lines), drawn before `text`.
     pub label: String,
     pub style: Style,
     /// Lines of one bubble / code block share a group (one background).
     pub group: u32,
     /// User bubble width in cells.
     pub bubble: u16,
+    /// Fold toggle key (0: not clickable).
+    pub key: u64,
+    /// Right-aligned dim text (tool duration, run summary).
+    pub meta: String,
+    /// Left indent in cells (items inside an expanded tool run).
+    pub indent: u16,
 }
 
 fn blank() -> Line {
-    Line { text: String::new(), label: String::new(), style: Style::Blank, group: 0, bubble: 0 }
+    Line {
+        text: String::new(),
+        label: String::new(),
+        style: Style::Blank,
+        group: 0,
+        bubble: 0,
+        key: 0,
+        meta: String::new(),
+        indent: 0,
+    }
+}
+
+fn styled(text: String, style: Style) -> Line {
+    Line { text, style, ..blank() }
 }
 
 fn cell_w(c: char) -> usize {
@@ -648,7 +835,7 @@ fn layout_assistant(text: &str, cols: usize, group: &mut u32, out: &mut Vec<Line
         }
         if in_code {
             for l in wrap_code(trimmed, cols.saturating_sub(2)) {
-                out.push(Line { text: l, label: String::new(), style: Style::Code, group: code_group, bubble: 0 });
+                out.push(Line { text: l, style: Style::Code, group: code_group, ..blank() });
             }
             last_blank = false;
             continue;
@@ -665,7 +852,7 @@ fn layout_assistant(text: &str, cols: usize, group: &mut u32, out: &mut Vec<Line
         if let Some(h) = t.strip_prefix('#') {
             let h = inline_md(h.trim_start_matches('#').trim());
             for l in wrap(&h, cols) {
-                out.push(Line { text: l, label: String::new(), style: Style::Heading, group: 0, bubble: 0 });
+                out.push(styled(l, Style::Heading));
             }
             continue;
         }
@@ -687,19 +874,73 @@ fn layout_assistant(text: &str, cols: usize, group: &mut u32, out: &mut Vec<Line
         let avail = cols.saturating_sub(hang).max(8);
         for (i, l) in wrap(&content, avail).into_iter().enumerate() {
             let prefix = if i == 0 { first_prefix.clone() } else { " ".repeat(hang) };
-            out.push(Line { text: format!("{prefix}{l}"), label: String::new(), style: Style::Assistant, group: 0, bubble: 0 });
+            out.push(styled(format!("{prefix}{l}"), Style::Assistant));
         }
     }
 }
 
-/// Lay out timeline items for a column `cols` cells wide.
-pub fn layout(items: &[Item], cols: usize) -> Vec<Line> {
+/// Stable fold key for a block (never 0).
+fn fold_key(tag: u8, idx: usize, s: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (tag, idx, s).hash(&mut h);
+    h.finish() | 1
+}
+
+/// One-cell glyph per tool family.
+pub fn tool_glyph(name: &str) -> &'static str {
+    let n = name.to_ascii_lowercase();
+    match n.as_str() {
+        "bash" | "shell" | "powershell" | "cmd" | "exec" | "run" => "\u{276f}",
+        "read" | "view" | "cat" | "open" => "\u{2261}",
+        "edit" | "multiedit" | "apply_patch" | "patch" | "str_replace" => "\u{00b1}",
+        "write" | "create" => "+",
+        "agentgrep" | "grep" | "glob" | "find" | "search" | "ls" | "session_search" | "conversation_search" => "\u{2315}",
+        "web_search" | "webfetch" | "web_fetch" | "browser" | "fetch" => "\u{25cd}",
+        "todo" | "todowrite" | "todo_write" => "\u{2630}",
+        "swarm" | "communicate" | "task" | "agent" | "subagent" => "\u{21c4}",
+        "bg" | "background" | "wait" => "\u{25d4}",
+        "batch" | "codemode" => "\u{2237}",
+        "memory" | "remember" => "\u{25c8}",
+        _ if n.starts_with("mcp") => "\u{25c6}",
+        _ => "\u{25c6}",
+    }
+}
+
+/// Compact duration: `420ms`, `3.4s`, `2m 05s`.
+pub fn fmt_ms(ms: u64) -> String {
+    if ms < 1000 {
+        format!("{ms}ms")
+    } else if ms < 60_000 {
+        format!("{:.1}s", ms as f64 / 1000.0)
+    } else {
+        format!("{}m {:02}s", ms / 60_000, (ms / 1000) % 60)
+    }
+}
+
+/// Lines a tool run collapses into once it has this many calls.
+const RUN_FOLD: usize = 3;
+/// Thinking body lines shown when expanded (live: the newest tail).
+const THINK_MAX: usize = 60;
+const THINK_LIVE: usize = 14;
+
+/// Lay out timeline items for a column `cols` cells wide. `flipped` holds fold keys the
+/// user toggled away from their default; `live` (a turn is running) expands the newest
+/// thinking block and tool run of the current turn.
+pub fn layout(items: &[Item], cols: usize, flipped: &HashSet<u64>, live: bool) -> Vec<Line> {
     let cols = cols.max(12);
     let mut out = Vec::new();
     let mut group = 0u32;
     let mut prev_tool = false;
-    for item in items {
-        match item {
+    let live_from = items.iter().rposition(|i| matches!(i, Item::User(_))).map_or(0, |i| i + 1);
+    let live_think = if live {
+        items.iter().rposition(|i| matches!(i, Item::Thinking(_))).filter(|&i| i >= live_from)
+    } else {
+        None
+    };
+    let mut i = 0;
+    while i < items.len() {
+        match &items[i] {
             Item::User(text) => {
                 if !out.is_empty() {
                     out.push(blank());
@@ -712,10 +953,11 @@ pub fn layout(items: &[Item], cols: usize) -> Vec<Line> {
                 }
                 let width = lines.iter().map(|l| icons::cells(l)).max().unwrap_or(0) + 2;
                 for l in lines {
-                    out.push(Line { text: l, label: String::new(), style: Style::User, group, bubble: width as u16 });
+                    out.push(Line { text: l, style: Style::User, group, bubble: width as u16, ..blank() });
                 }
                 out.push(blank());
                 prev_tool = false;
+                i += 1;
             },
             Item::Assistant(text) => {
                 if prev_tool {
@@ -724,13 +966,112 @@ pub fn layout(items: &[Item], cols: usize) -> Vec<Line> {
                 layout_assistant(text, cols, &mut group, &mut out);
                 out.push(blank());
                 prev_tool = false;
+                i += 1;
             },
-            Item::Tool { name, detail, state } => {
-                let label = format!("{name} ");
-                let room = cols.saturating_sub(icons::cells(&label) + 2);
-                let text = icons::clip_cells(detail, room);
-                out.push(Line { text, label, style: Style::Tool(*state), group: 0, bubble: 0 });
+            Item::Notice { label, text } => {
+                if prev_tool {
+                    out.push(blank());
+                }
+                group += 1;
+                let key = fold_key(b'n', i, text);
+                let open = flipped.contains(&key);
+                let room = cols.saturating_sub(icons::cells(label) + 8);
+                let preview = if open { String::new() } else { icons::clip_cells(&one_line(text, 400), room) };
+                out.push(Line {
+                    text: preview,
+                    label: label.clone(),
+                    style: Style::Fold(FoldKind::Notice, open),
+                    group,
+                    key,
+                    ..blank()
+                });
+                if open {
+                    let mut body: Vec<String> = Vec::new();
+                    for para in text.lines() {
+                        body.extend(wrap(&para.replace('\t', "    "), cols.saturating_sub(6)));
+                    }
+                    let more = body.len().saturating_sub(40);
+                    body.truncate(40);
+                    if more > 0 {
+                        body.push(format!("\u{2026} {more} more lines"));
+                    }
+                    for l in body {
+                        out.push(Line { text: l, style: Style::Notice, group, ..blank() });
+                    }
+                }
+                out.push(blank());
+                prev_tool = false;
+                i += 1;
+            },
+            Item::Tool { .. } | Item::Thinking(_) => {
+                let mut j = i;
+                while j < items.len() && matches!(items[j], Item::Tool { .. } | Item::Thinking(_)) {
+                    j += 1;
+                }
+                let run = &items[i..j];
+                let tools: Vec<(&str, ToolState, Option<u64>)> = run
+                    .iter()
+                    .filter_map(|it| match it {
+                        Item::Tool { name, state, ms, .. } => Some((name.as_str(), *state, *ms)),
+                        _ => None,
+                    })
+                    .collect();
+                if tools.len() >= RUN_FOLD {
+                    let key = fold_key(b'g', i, tools[0].0);
+                    let run_live = live && j == items.len();
+                    let open = run_live != flipped.contains(&key);
+                    let worst = if tools.iter().any(|t| t.1 == ToolState::Running) {
+                        ToolState::Running
+                    } else if tools.iter().any(|t| t.1 == ToolState::Err) {
+                        ToolState::Err
+                    } else {
+                        ToolState::Ok
+                    };
+                    // "bash x3 · read x2 · edit"
+                    let mut names: Vec<(&str, usize)> = Vec::new();
+                    for t in &tools {
+                        match names.iter_mut().find(|n| n.0 == t.0) {
+                            Some(n) => n.1 += 1,
+                            None => names.push((t.0, 1)),
+                        }
+                    }
+                    let summary = names
+                        .iter()
+                        .map(|(n, c)| if *c > 1 { format!("{n} \u{00d7}{c}") } else { n.to_string() })
+                        .collect::<Vec<_>>()
+                        .join(" \u{00b7} ");
+                    let errs = tools.iter().filter(|t| t.1 == ToolState::Err).count();
+                    let total: u64 = tools.iter().filter_map(|t| t.2).sum();
+                    let mut meta = Vec::new();
+                    if errs > 0 {
+                        meta.push(format!("{errs} failed"));
+                    }
+                    if total > 0 {
+                        meta.push(fmt_ms(total));
+                    }
+                    let meta = meta.join(" \u{00b7} ");
+                    let label = format!("{} tool calls  ", tools.len());
+                    let room = cols.saturating_sub(icons::cells(&label) + icons::cells(&meta) + 7);
+                    out.push(Line {
+                        text: icons::clip_cells(&summary, room),
+                        label,
+                        style: Style::Fold(FoldKind::Tools(worst), open),
+                        key,
+                        meta,
+                        ..blank()
+                    });
+                    if open {
+                        for (k, it) in run.iter().enumerate() {
+                            layout_activity(it, i + k, cols, 2, flipped, live_think, &mut out);
+                        }
+                    }
+                } else {
+                    for (k, it) in run.iter().enumerate() {
+                        layout_activity(it, i + k, cols, 0, flipped, live_think, &mut out);
+                    }
+                }
                 prev_tool = true;
+                i = j;
             },
         }
     }
@@ -738,6 +1079,74 @@ pub fn layout(items: &[Item], cols: usize) -> Vec<Line> {
         out.pop();
     }
     out
+}
+
+/// One tool call or thinking block (inside a run).
+fn layout_activity(
+    item: &Item,
+    idx: usize,
+    cols: usize,
+    indent: usize,
+    flipped: &HashSet<u64>,
+    live_think: Option<usize>,
+    out: &mut Vec<Line>,
+) {
+    let cols = cols.saturating_sub(indent).max(12);
+    let indent = indent as u16;
+    match item {
+        Item::Thinking(text) => {
+            let key = fold_key(b't', idx, text);
+            let live = live_think == Some(idx);
+            let open = live != flipped.contains(&key);
+            let label = "Thinking  ".to_string();
+            let preview = if open {
+                String::new()
+            } else {
+                icons::clip_cells(&inline_md(&one_line(text, 400)), cols.saturating_sub(icons::cells(&label) + 6))
+            };
+            out.push(Line { text: preview, label, style: Style::Fold(FoldKind::Thinking, open), key, indent, ..blank() });
+            if open {
+                let mut body: Vec<String> = Vec::new();
+                for para in text.lines() {
+                    let p = inline_md(para.trim_end());
+                    if p.trim().is_empty() {
+                        if body.last().is_some_and(|l| !l.is_empty()) {
+                            body.push(String::new());
+                        }
+                        continue;
+                    }
+                    body.extend(wrap(&p.replace('\t', "    "), cols.saturating_sub(4)));
+                }
+                while body.last().is_some_and(String::is_empty) {
+                    body.pop();
+                }
+                if live && body.len() > THINK_LIVE {
+                    let cut = body.len() - THINK_LIVE;
+                    body.drain(..cut);
+                    body.insert(0, format!("\u{2026} {cut} earlier lines"));
+                } else if body.len() > THINK_MAX {
+                    let more = body.len() - THINK_MAX;
+                    body.truncate(THINK_MAX);
+                    body.push(format!("\u{2026} {more} more lines"));
+                }
+                for l in body {
+                    out.push(Line { text: l, style: Style::Thinking, indent, ..blank() });
+                }
+            }
+        },
+        Item::Tool { name, detail, state, result, ms } => {
+            let label = format!("{} {name}  ", tool_glyph(name));
+            let meta = ms.map(fmt_ms).unwrap_or_default();
+            let room = cols.saturating_sub(icons::cells(&label) + icons::cells(&meta) + 4);
+            let text = icons::clip_cells(detail, room);
+            out.push(Line { text, label, style: Style::Tool(*state), meta, indent, ..blank() });
+            if !result.is_empty() && *state != ToolState::Running {
+                let snip = icons::clip_cells(result, cols.saturating_sub(8));
+                out.push(Line { text: format!("\u{21b3} {snip}"), style: Style::ToolOut(*state), indent: indent + 2, ..blank() });
+            }
+        },
+        _ => {},
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -751,7 +1160,19 @@ pub struct PaneHarness {
     pub scroll: usize,
     /// Text sent from the composer, shown until it appears in the transcript.
     pending: Option<(String, Instant)>,
-    layout: Option<(u64, usize, Arc<Vec<Line>>)>,
+    /// (timeline rev, cols, fold rev, live, lines)
+    layout: Option<(u64, usize, u64, bool, Arc<Vec<Line>>)>,
+    /// Fold keys toggled away from their default, and a counter bumped on every toggle.
+    flipped: HashSet<u64>,
+    fold_rev: u64,
+    /// Files to send with the next message (images become jcode `[image N]` attachments).
+    pub attachments: Vec<PathBuf>,
+    /// Short composer notice (attachment errors), shown for a few seconds.
+    note: Option<(String, Instant)>,
+    /// User items in the timeline when `pending` was sent (it landed once that grows).
+    pending_users: usize,
+    /// User items in the timeline last frame.
+    last_users: usize,
     last_len: usize,
     /// Visible timeline lines in the last frame (page size).
     page: usize,
@@ -788,6 +1209,12 @@ enum Hit {
     Stop,
     Composer,
     Details,
+    /// "+ Files" composer button.
+    Files,
+    /// Remove attachment chip `i`.
+    Chip(usize),
+    /// Toggle a collapsible timeline block.
+    Fold(u64),
 }
 
 /// Bytes that put `text` in jcode's prompt and submit it. Newlines are kept inside a
@@ -811,6 +1238,27 @@ pub fn submit_bytes(text: &str, mode: TermMode) -> Vec<u8> {
     out
 }
 
+/// Bytes that hand `paths` to jcode the way a file drop on its terminal arrives: one
+/// bracketed paste per path (jcode attaches images as `[image N]`, inserts other paths as
+/// text), each followed by a separating space. Without bracketed paste the paths are typed.
+pub fn attach_bytes(paths: &[PathBuf], mode: TermMode) -> Vec<u8> {
+    let bracketed = mode.contains(TermMode::BRACKETED_PASTE);
+    let mut out = Vec::new();
+    for p in paths {
+        let s: String = p.to_string_lossy().chars().filter(|c| !c.is_control()).collect();
+        if bracketed {
+            out.extend_from_slice(b"\x1b[200~");
+            out.extend_from_slice(s.as_bytes());
+            out.extend_from_slice(b"\x1b[201~");
+            out.extend_from_slice(b"\x1b[200~ \x1b[201~");
+        } else {
+            out.extend_from_slice(s.as_bytes());
+            out.push(b' ');
+        }
+    }
+    out
+}
+
 /// Key hints under the composer: as many whole hints as fit in `cols` cells.
 fn composer_hint(cols: usize) -> String {
     const HINTS: [&str; 2] = ["Enter send", "Shift+Enter newline"];
@@ -828,10 +1276,6 @@ fn composer_hint(cols: usize) -> String {
 
 fn line_at<'a>(lines: &'a [Line], extra: &'a [Line], i: usize) -> &'a Line {
     if i < lines.len() { &lines[i] } else { &extra[i - lines.len()] }
-}
-
-fn clipboard_text() -> Option<String> {
-    crate::workspace::theme_custom::clipboard_text()
 }
 
 impl Workspace {
@@ -1040,14 +1484,32 @@ impl Workspace {
         };
 
         // --- Composer (bottom).
+        for (pid, paths, err) in harness_attach::drain() {
+            if let Some(u) = self.harness.panes.get_mut(&pid) {
+                for p in paths {
+                    if !u.attachments.contains(&p) && u.attachments.len() < harness_attach::MAX_ATTACH {
+                        u.attachments.push(p);
+                    }
+                }
+                if let Some(e) = err {
+                    u.note = Some((format!("Paste failed: {e}"), Instant::now()));
+                }
+            }
+        }
+        let user_count = tl.as_ref().map_or(0, |t| t.items.iter().filter(|i| matches!(i, Item::User(_))).count());
         let ui = self.harness.panes.entry(id).or_default();
+        ui.last_users = user_count;
         if let Some((p, at)) = &ui.pending {
-            let landed = tl.as_ref().is_some_and(|t| {
-                t.items.iter().rev().take(40).any(|i| matches!(i, Item::User(u) if u.trim() == p.trim()))
-            });
+            let landed = user_count > ui.pending_users
+                || tl.as_ref().is_some_and(|t| {
+                    t.items.iter().rev().take(40).any(|i| matches!(i, Item::User(u) if u.trim() == p.trim()))
+                });
             if landed || at.elapsed() > Duration::from_secs(60) {
                 ui.pending = None;
             }
+        }
+        if ui.note.as_ref().is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(6)) {
+            ui.note = None;
         }
         let col_cells = (((r.width - 40.0) / cw).floor().max(12.0) as usize).min(MAX_COLS);
         let col_w = text_px(col_cells, cw);
@@ -1059,7 +1521,9 @@ impl Workspace {
         }
         let n_lines = draft_lines.len().clamp(1, COMPOSER_MAX_LINES);
         let hint_h = (ch + 8.0).round();
-        let comp_h = (n_lines as f32 * lh + 18.0).round();
+        let chips_h = if ui.attachments.is_empty() { 0.0 } else { lh + 6.0 };
+        let bar_row = lh + 4.0;
+        let comp_h = (chips_h + n_lines as f32 * lh + bar_row + 16.0).round();
         let comp = PaneRect::new(col_x, r.y + r.height - hint_h - comp_h - 6.0, col_w, comp_h);
         let border = if focused { mix(pal.accent, surface, 0.35) } else { pal.border };
         chrome::rounded_rect_r(&mut overlay.rects, comp, border, 1.0, 4);
@@ -1072,9 +1536,42 @@ impl Workspace {
         );
         self.harness.hits.push((comp, id, Hit::Composer));
         let tx = comp.x + 12.0;
-        let mut y = comp.y + 9.0;
+        let mut y = comp.y + 8.0;
+        // Attachment chips (click to remove).
+        if !ui.attachments.is_empty() {
+            let chip_bg = mix(surface, pal.text_primary, if pal.is_light { 0.06 } else { 0.08 });
+            let mut x = tx - 4.0;
+            let right_edge = comp.x + comp.width - 10.0;
+            let n = ui.attachments.len();
+            for (i, p) in ui.attachments.iter().enumerate() {
+                let glyph = if harness_attach::is_image(p) { "\u{25a3}" } else { "\u{2261}" };
+                let name = icons::clip_cells(&harness_attach::chip_name(p), 28);
+                let label = format!("{glyph} {name} \u{00d7}");
+                let w = text_px(icons::cells(&label), cw) + 14.0;
+                let more = format!("+{} more", n - i);
+                let more_w = text_px(icons::cells(&more), cw) + 8.0;
+                if x + w > right_edge - if i + 1 < n { more_w } else { 0.0 } {
+                    push(overlay, x + 4.0, text_y(y, lh), more, faint, surface);
+                    break;
+                }
+                let cr = PaneRect::new(x, y, w, lh + 2.0);
+                let hov = is_hover(hover, cr);
+                let fill = if hov { pal.hover_on(chip_bg) } else { chip_bg };
+                chrome::rounded_rect_r(&mut overlay.rects, cr, fill, 1.0, 3);
+                push(overlay, cr.x + 7.0, text_y(cr.y, cr.height), label, if hov { pal.danger } else { pal.text_muted }, fill);
+                self.harness.hits.push((cr, id, Hit::Chip(i)));
+                x += w + 6.0;
+            }
+            y += chips_h;
+        }
         if ui.draft.is_empty() {
-            let ph = if busy { "Queue a message for jcode..." } else { "Ask jcode anything..." };
+            let ph = if !ui.attachments.is_empty() {
+                "Add a message, or press Enter to send the files"
+            } else if busy {
+                "Queue a message for jcode..."
+            } else {
+                "Ask jcode anything..."
+            };
             push(overlay, tx, text_y(y, lh), icons::clip_cells(ph, comp_cols), faint, surface);
             if focused {
                 chrome::fill(&mut overlay.rects, PaneRect::new(tx, y + 3.0, 2.0, lh - 6.0), pal.accent);
@@ -1091,23 +1588,49 @@ impl Workspace {
                 y += lh;
             }
         }
-        // Send / Stop button in the composer's bottom-right corner.
-        let (blabel, bhit, bfg) = if busy && ui.draft.trim().is_empty() {
+        // Bottom toolbar: "+ Files" on the left, Send / Stop on the right.
+        let bh = lh + 2.0;
+        let by = comp.y + comp.height - bh - 5.0;
+        let flabel = "+ Files";
+        let fw = text_px(icons::cells(flabel), cw) + 14.0;
+        let fr = PaneRect::new(comp.x + 6.0, by, fw, bh);
+        let fhov = is_hover(hover, fr);
+        let ffill = if fhov { pal.hover_on(surface) } else { surface };
+        if fhov {
+            chrome::rounded_rect_r(&mut overlay.rects, fr, ffill, 1.0, 3);
+        }
+        push(overlay, fr.x + 7.0, text_y(fr.y, bh), flabel.to_string(), if fhov { pal.text_primary } else { pal.text_muted }, ffill);
+        self.harness.hits.push((fr, id, Hit::Files));
+        let has_payload = !ui.draft.trim().is_empty() || !ui.attachments.is_empty();
+        let (blabel, bhit, bfg) = if busy && !has_payload {
             ("\u{25a0} Stop", Hit::Stop, pal.danger)
         } else {
             ("\u{2191} Send", Hit::Send, pal.accent)
         };
         let bw = text_px(icons::cells(blabel), cw) + 14.0;
-        let bh = (lh + 2.0).min(comp.height - 6.0);
-        let br = PaneRect::new(comp.x + comp.width - bw - 6.0, comp.y + comp.height - bh - 4.0, bw, bh);
+        let br = PaneRect::new(comp.x + comp.width - bw - 6.0, by, bw, bh);
         let hov = is_hover(hover, br);
-        let enabled = bhit == Hit::Stop || !ui.draft.trim().is_empty();
+        let enabled = bhit == Hit::Stop || has_payload;
         let bfill = if hov && enabled { pal.hover_on(surface) } else { surface };
         if hov && enabled {
             chrome::rounded_rect_r(&mut overlay.rects, br, bfill, 1.0, 3);
         }
         push(overlay, br.x + 7.0, text_y(br.y, bh), blabel.to_string(), if enabled { bfg } else { faint }, bfill);
         self.harness.hits.push((br, id, bhit));
+        // Middle of the toolbar: a transient note, else the attachment count.
+        let mid_x = fr.x + fw + 8.0;
+        let mid_cells = ((br.x - mid_x - 8.0) / cw).floor().max(0.0) as usize;
+        let mid = match &ui.note {
+            Some((n, _)) => Some((n.clone(), pal.danger)),
+            None if !ui.attachments.is_empty() => {
+                let n = ui.attachments.len();
+                Some((format!("{n} file{} attached", if n == 1 { "" } else { "s" }), faint))
+            },
+            None => None,
+        };
+        if let Some((m, fg)) = mid.filter(|_| mid_cells > 6) {
+            push(overlay, mid_x, text_y(by, bh), icons::clip_cells(&m, mid_cells), fg, surface);
+        }
         let hint = composer_hint(col_cells);
         push(overlay, col_x + 2.0, text_y(comp.y + comp.height + 4.0, hint_h), hint, faint, bg);
 
@@ -1118,10 +1641,14 @@ impl Workspace {
         ui.page = visible;
         let lines: Arc<Vec<Line>> = match &tl {
             Some(t) => match &ui.layout {
-                Some((rev, cols, l)) if *rev == t.rev && *cols == col_cells => l.clone(),
+                Some((rev, cols, frev, live, l))
+                    if *rev == t.rev && *cols == col_cells && *frev == ui.fold_rev && *live == busy =>
+                {
+                    l.clone()
+                },
                 _ => {
-                    let l = Arc::new(layout(&t.items, col_cells));
-                    ui.layout = Some((t.rev, col_cells, l.clone()));
+                    let l = Arc::new(layout(&t.items, col_cells, &ui.flipped, busy));
+                    ui.layout = Some((t.rev, col_cells, ui.fold_rev, busy, l.clone()));
                     l
                 },
             },
@@ -1139,12 +1666,17 @@ impl Workspace {
             let wrapped: Vec<String> = p.lines().flat_map(|l| wrap(l, max)).collect();
             let width = wrapped.iter().map(|l| icons::cells(l)).max().unwrap_or(0) + 2;
             for l in wrapped {
-                extra.push(Line { text: l, label: String::new(), style: Style::User, group: u32::MAX, bubble: width as u16 });
+                extra.push(Line { text: l, style: Style::User, group: u32::MAX, bubble: width as u16, ..blank() });
             }
         }
         if busy && running_tool.is_none() {
             extra.push(blank());
-            extra.push(Line { text: "Thinking...".to_string(), label: String::new(), style: Style::Tool(ToolState::Running), group: 0, bubble: 0 });
+            extra.push(Line {
+                text: String::new(),
+                label: "Thinking\u{2026}".to_string(),
+                style: Style::Fold(FoldKind::Thinking, false),
+                ..blank()
+            });
         }
         let total = lines.len() + extra.len();
         let max_scroll = total.saturating_sub(visible);
@@ -1164,33 +1696,61 @@ impl Workspace {
         let get = |i: usize| line_at(&lines, &extra, i);
         let code_bg = mix(bg, pal.text_primary, if pal.is_light { 0.05 } else { 0.06 });
         let user_bg = mix(bg, pal.accent, if pal.is_light { 0.10 } else { 0.16 });
-        // Backgrounds per visible group (user bubbles, code blocks).
+        let card_bg = mix(bg, pal.text_primary, if pal.is_light { 0.035 } else { 0.04 });
+        let think_fg = mix(faint, pal.text_muted, 0.35);
+        // Backgrounds per visible group (user bubbles, code blocks, notice cards).
+        let card = |s: Style| matches!(s, Style::Fold(FoldKind::Notice, _) | Style::Notice);
         let mut i = start;
         while i < end {
             let l = get(i);
-            if matches!(l.style, Style::User | Style::Code) {
+            if matches!(l.style, Style::User | Style::Code) || card(l.style) {
                 let (style, group) = (l.style, l.group);
+                let same = |s: Style| if card(style) { card(s) } else { s == style };
                 let mut j = i;
-                while j + 1 < end && get(j + 1).style == style && get(j + 1).group == group {
+                while j + 1 < end && same(get(j + 1).style) && get(j + 1).group == group {
                     j += 1;
                 }
                 let y0 = top + (i - start) as f32 * lh - 3.0;
                 let h = (j - i + 1) as f32 * lh + 6.0;
-                let rect = if style == Style::User {
+                let (rect, fill) = if style == Style::User {
                     let w = text_px(l.bubble as usize, cw) + 8.0;
-                    PaneRect::new(col_x + col_w - w, y0, w, h)
+                    (PaneRect::new(col_x + col_w - w, y0, w, h), user_bg)
+                } else if card(style) {
+                    (PaneRect::new(col_x, y0 + 1.0, col_w, h - 2.0), card_bg)
                 } else {
-                    PaneRect::new(col_x, y0, col_w, h)
+                    (PaneRect::new(col_x, y0, col_w, h), code_bg)
                 };
-                chrome::rounded_rect_r(&mut overlay.rects, rect, if style == Style::User { user_bg } else { code_bg }, 1.0, 4);
+                chrome::rounded_rect_r(&mut overlay.rects, rect, fill, 1.0, 4);
+                if card(style) {
+                    chrome::fill(&mut overlay.rects, PaneRect::new(rect.x, rect.y + 3.0, 2.0, rect.height - 6.0), mix(pal.accent, card_bg, 0.45));
+                }
                 i = j + 1;
             } else {
                 i += 1;
             }
         }
+        let state_icon = |state: ToolState| match state {
+            ToolState::Ok => ("\u{2713}", pal.success),
+            ToolState::Err => ("\u{2717}", pal.danger),
+            ToolState::Running => ("\u{25cc}", pal.accent),
+        };
         for i in start..end {
             let l = get(i);
-            let y = text_y(top + (i - start) as f32 * lh, lh);
+            let row_y = top + (i - start) as f32 * lh;
+            let y = text_y(row_y, lh);
+            let ix = col_x + text_px(l.indent as usize, cw);
+            // Right-aligned meta (durations, run totals).
+            if !l.meta.is_empty() {
+                let mw = text_px(icons::cells(&l.meta), cw);
+                push(overlay, col_x + col_w - mw - 6.0, y, l.meta.clone(), faint, if card(l.style) { card_bg } else { bg });
+            }
+            if l.key != 0 {
+                let hr = PaneRect::new(col_x - 4.0, row_y - 2.0, col_w + 8.0, lh);
+                if is_hover(hover, hr) && !card(l.style) {
+                    chrome::rounded_rect_r(&mut overlay.rects, hr, pal.hover_on(bg), 1.0, 3);
+                }
+                self.harness.hits.push((hr, id, Hit::Fold(l.key)));
+            }
             match l.style {
                 Style::Blank => {},
                 Style::User => {
@@ -1201,15 +1761,38 @@ impl Workspace {
                 Style::Heading => push(overlay, col_x, y, l.text.clone(), pal.accent, bg),
                 Style::Code => push(overlay, col_x + cw, y, l.text.clone(), pal.text_muted, code_bg),
                 Style::Tool(state) => {
-                    let (icon, fg) = match state {
-                        ToolState::Ok => ("\u{2713}", pal.success),
-                        ToolState::Err => ("\u{2717}", pal.danger),
-                        ToolState::Running => ("\u{25cc}", pal.accent),
-                    };
-                    push(overlay, col_x, y, icon.to_string(), fg, bg);
-                    let lx = col_x + text_px(2, cw);
+                    let (icon, fg) = state_icon(state);
+                    push(overlay, ix, y, icon.to_string(), fg, bg);
+                    let lx = ix + text_px(2, cw);
                     push(overlay, lx, y, l.label.clone(), pal.text_muted, bg);
                     push(overlay, lx + text_px(icons::cells(&l.label), cw), y, l.text.clone(), faint, bg);
+                },
+                Style::ToolOut(state) => {
+                    let fg = if state == ToolState::Err { mix(pal.danger, faint, 0.25) } else { faint };
+                    push(overlay, ix, y, l.text.clone(), fg, bg);
+                },
+                Style::Thinking => {
+                    chrome::fill(&mut overlay.rects, PaneRect::new(ix + cw * 0.5, row_y - 2.0, 2.0, lh), mix(faint, bg, 0.5));
+                    push(overlay, ix + text_px(2, cw), y, l.text.clone(), think_fg, bg);
+                },
+                Style::Notice => push(overlay, col_x + text_px(2, cw), y, l.text.clone(), pal.text_muted, card_bg),
+                Style::Fold(kind, open) => {
+                    let fbg = if card(l.style) { card_bg } else { bg };
+                    let chev = if l.key == 0 { " " } else if open { "\u{25be}" } else { "\u{25b8}" };
+                    let (cx, gx) = if card(l.style) { (col_x + text_px(1, cw), col_x + text_px(2, cw)) } else { (ix, ix + text_px(2, cw)) };
+                    push(overlay, cx, y, chev.to_string(), faint, fbg);
+                    let (glyph, gfg) = match kind {
+                        FoldKind::Thinking => ("\u{2234}", if l.key == 0 { pal.accent } else { think_fg }),
+                        FoldKind::Tools(state) => state_icon(state),
+                        FoldKind::Notice => ("\u{25c6}", mix(pal.accent, faint, 0.3)),
+                    };
+                    push(overlay, gx, y, glyph.to_string(), gfg, fbg);
+                    let lx = gx + text_px(2, cw);
+                    let label_fg = if matches!(kind, FoldKind::Thinking) { think_fg } else { pal.text_muted };
+                    push(overlay, lx, y, l.label.clone(), label_fg, fbg);
+                    let sep = if l.text.is_empty() || matches!(kind, FoldKind::Tools(_) | FoldKind::Thinking) { "" } else { "\u{00b7} " };
+                    let tx = lx + text_px(icons::cells(&l.label) + 1, cw);
+                    push(overlay, tx, y, format!("{sep}{}", l.text), faint, fbg);
                 },
             }
         }
@@ -1227,17 +1810,42 @@ impl Workspace {
     fn harness_submit(&mut self, id: PaneId) {
         let Some(ui) = self.harness.panes.get_mut(&id) else { return };
         let text = ui.draft.trim().to_string();
-        if text.is_empty() {
+        let files = std::mem::take(&mut ui.attachments);
+        if text.is_empty() && files.is_empty() {
             return;
         }
+        let users = ui.last_users;
         let Some(PaneKind::Terminal(tp)) = self.panes.get_mut(&id).map(|p| &mut p.kind) else { return };
         let mode = *tp.terminal.lock().mode();
-        let _ = tp.notifier.0.send(Msg::Input(submit_bytes(&text, mode).into()));
+        if files.is_empty() {
+            let _ = tp.notifier.0.send(Msg::Input(submit_bytes(&text, mode).into()));
+        } else {
+            // Files go first as separate pastes (jcode turns image paths into `[image N]`),
+            // then the text. Enter waits out jcode's post-paste Enter guard (150 ms).
+            let mut bytes = attach_bytes(&files, mode);
+            let full = submit_bytes(&text, mode);
+            let enter = enter_bytes(mode);
+            bytes.extend_from_slice(&full[..full.len() - enter.len()]);
+            let _ = tp.notifier.0.send(Msg::Input(bytes.into()));
+            let tx = tp.notifier.0.clone();
+            let enter = enter.to_vec();
+            let _ = std::thread::Builder::new().name("jcode-harness-enter".into()).spawn(move || {
+                std::thread::sleep(Duration::from_millis(260));
+                let _ = tx.send(Msg::Input(enter.into()));
+            });
+        }
         tp.stopq.note_sent();
         if let Some(ui) = self.harness.panes.get_mut(&id) {
             ui.draft.clear();
             ui.scroll = 0;
-            ui.pending = Some((text, Instant::now()));
+            let names: Vec<String> = files.iter().map(|p| harness_attach::chip_name(p)).collect();
+            let shown = match (text.is_empty(), names.is_empty()) {
+                (_, true) => text,
+                (true, false) => format!("[{}]", names.join(", ")),
+                (false, false) => format!("{text}\n[{}]", names.join(", ")),
+            };
+            ui.pending = Some((shown, Instant::now()));
+            ui.pending_users = users;
         }
     }
 
@@ -1256,6 +1864,29 @@ impl Workspace {
             }
             ui.scroll = 0;
         }
+    }
+
+    /// Ctrl+V / Shift+Insert in the composer: text is inserted, an image or copied files attach.
+    fn harness_paste(&mut self, id: PaneId) {
+        let Some(PaneKind::Terminal(tp)) = self.panes.get(&id).map(|p| &p.kind) else { return };
+        let wake = tp.event_proxy.clone();
+        match harness_attach::paste(id, &wake) {
+            Clip::Text(t) => self.harness_push(id, &t.replace("\r\n", "\n")),
+            Clip::Attaching => {},
+            Clip::Nothing => {
+                if let Some(ui) = self.harness.panes.get_mut(&id) {
+                    ui.note = Some(("Clipboard is empty".into(), Instant::now()));
+                }
+            },
+        }
+    }
+
+    /// "+ Files": native multi-select picker starting in the pane's project folder.
+    fn harness_pick_files(&mut self, id: PaneId) {
+        let Some(PaneKind::Terminal(tp)) = self.panes.get(&id).map(|p| &p.kind) else { return };
+        let wake = tp.event_proxy.clone();
+        let start = session_store::launch_cwd(id).map(PathBuf::from).or_else(|| self.project_dir().map(PathBuf::from));
+        harness_attach::pick_files(id, start, wake);
     }
 
     /// Text input (IME commit / paste) for a focused harness pane. True when taken.
@@ -1282,7 +1913,10 @@ impl Workspace {
             Key::Named(NamedKey::Enter) => self.harness_submit(id),
             Key::Named(NamedKey::Backspace) => {
                 if let Some(ui) = self.harness.panes.get_mut(&id) {
-                    if ctrl {
+                    if ui.draft.is_empty() {
+                        // Backspace on an empty composer drops the last attachment.
+                        ui.attachments.pop();
+                    } else if ctrl {
                         let t = ui.draft.trim_end_matches(' ').len();
                         ui.draft.truncate(t);
                         let cut = ui.draft.rfind([' ', '\n']).map_or(0, |i| i + 1);
@@ -1293,10 +1927,11 @@ impl Workspace {
                 }
             },
             Key::Named(NamedKey::Escape) => {
-                let empty = self.harness.panes.get(&id).is_none_or(|u| u.draft.is_empty());
+                let empty = self.harness.panes.get(&id).is_none_or(|u| u.draft.is_empty() && u.attachments.is_empty());
                 if !empty {
                     if let Some(ui) = self.harness.panes.get_mut(&id) {
                         ui.draft.clear();
+                        ui.attachments.clear();
                     }
                 } else if self.panes.get(&id).is_some_and(|p| p.is_busy()) {
                     self.stopq_stop(id);
@@ -1308,18 +1943,10 @@ impl Workspace {
             Key::Named(NamedKey::End) if ctrl => scroll_by(self, -(isize::MAX / 2)),
             Key::Named(NamedKey::ArrowUp) if ctrl => scroll_by(self, 3),
             Key::Named(NamedKey::ArrowDown) if ctrl => scroll_by(self, -3),
-            Key::Named(NamedKey::Insert) if shift => {
-                if let Some(t) = clipboard_text() {
-                    self.harness_push(id, &t.replace("\r\n", "\n"));
-                }
-            },
+            Key::Named(NamedKey::Insert) if shift => self.harness_paste(id),
             Key::Named(NamedKey::Space) => self.harness_push(id, " "),
             Key::Named(NamedKey::Tab) => self.harness_push(id, "    "),
-            Key::Character(c) if ctrl && !alt && c.eq_ignore_ascii_case("v") => {
-                if let Some(t) = clipboard_text() {
-                    self.harness_push(id, &t.replace("\r\n", "\n"));
-                }
-            },
+            Key::Character(c) if ctrl && !alt && c.eq_ignore_ascii_case("v") => self.harness_paste(id),
             _ if ctrl && !alt => {},
             _ => {
                 if let Some(t) = key.text.as_deref().filter(|t| !t.is_empty()) {
@@ -1351,6 +1978,24 @@ impl Workspace {
             },
             Some(Hit::Stop) => {
                 self.stopq_stop(id);
+            },
+            Some(Hit::Files) => self.harness_pick_files(id),
+            Some(Hit::Chip(i)) => {
+                if let Some(ui) = self.harness.panes.get_mut(&id) {
+                    if i < ui.attachments.len() {
+                        ui.attachments.remove(i);
+                    }
+                }
+                self.hover_dirty = true;
+            },
+            Some(Hit::Fold(key)) => {
+                if let Some(ui) = self.harness.panes.get_mut(&id) {
+                    if !ui.flipped.remove(&key) {
+                        ui.flipped.insert(key);
+                    }
+                    ui.fold_rev += 1;
+                }
+                self.hover_dirty = true;
             },
             Some(Hit::Composer) | None => {},
         }
@@ -1422,9 +2067,17 @@ mod tests {
         assert_eq!(t.title.as_deref(), Some("Fix sidebar"));
         assert_eq!(t.items, vec![
             Item::User("Fix the sidebar".into()),
+            Item::Thinking("hmm".into()),
             Item::Assistant("Looking.".into()),
-            Item::Tool { name: "bash".into(), detail: "List files".into(), state: ToolState::Ok },
-            Item::Tool { name: "read".into(), detail: "x.rs".into(), state: ToolState::Err },
+            Item::Tool { name: "bash".into(), detail: "List files".into(), state: ToolState::Ok, result: "a".into(), ms: None },
+            Item::Tool {
+                name: "read".into(),
+                detail: "x.rs".into(),
+                state: ToolState::Err,
+                result: "Error: missing".into(),
+                ms: None,
+            },
+            Item::Notice { label: "System".into(), text: "reload notice".into() },
         ]);
     }
 
@@ -1440,10 +2093,79 @@ mod tests {
         let t = parse_timeline(SESSION, Some(journal));
         assert_eq!(t.title.as_deref(), Some("New title"));
         assert_eq!(t.model.as_deref(), Some("gpt"));
-        assert_eq!(&t.items[4..], &[
+        assert_eq!(&t.items[6..], &[
             Item::User("next".into()),
-            Item::Tool { name: "grep".into(), detail: "foo".into(), state: ToolState::Running },
+            Item::Tool { name: "grep".into(), detail: "foo".into(), state: ToolState::Running, result: String::new(), ms: None },
         ]);
+    }
+
+    #[test]
+    fn injected_user_messages_become_notices() {
+        let n = |role: Option<&str>, t: &str| notice_label(role, t);
+        assert_eq!(n(None, "[2026-12-02T02:37:45.963Z] DM from ox: hi").as_deref(), Some("DM from ox"));
+        assert_eq!(n(None, "**Background task** `abc` completed").as_deref(), Some("Background task"));
+        assert_eq!(n(None, "_No output captured yet_ Inspect recent progress").as_deref(), Some("Background task"));
+        assert_eq!(n(Some("background_task"), "anything").as_deref(), Some("Background task"));
+        assert_eq!(n(None, "You have 2 incomplete todos. Continue").as_deref(), Some("Todo reminder"));
+        assert_eq!(n(None, "fix the sidebar"), None);
+        assert_eq!(notice_text("[2026-12-02T02:37:45.963Z] DM from ox: **do** it"), "do it");
+        let json = r#"{"messages":[{"id":"a","role":"user","content":[{"type":"text","text":"<system-reminder>ctx</system-reminder>"}]},
+            {"id":"b","role":"user","content":[{"type":"text","text":"<system-reminder>ctx</system-reminder>"},{"type":"text","text":"real"}]},
+            {"id":"c","role":"assistant","content":[{"type":"open_a_i_reasoning","id":"r","summary":["plan A","plan B"]}]}]}"#;
+        assert_eq!(parse_timeline(json, None).items, vec![
+            Item::Notice { label: "System reminder".into(), text: "ctx".into() },
+            Item::User("real".into()),
+            Item::Thinking("plan A\n\nplan B".into()),
+        ]);
+    }
+
+    fn tool(name: &str, state: ToolState) -> Item {
+        Item::Tool { name: name.into(), detail: "d".into(), state, result: "out".into(), ms: Some(1500) }
+    }
+
+    #[test]
+    fn tool_runs_fold_and_thinking_expands_live_or_on_click() {
+        let items = vec![
+            Item::User("go".into()),
+            Item::Thinking("first idea\nmore".into()),
+            tool("bash", ToolState::Ok),
+            tool("bash", ToolState::Err),
+            tool("read", ToolState::Ok),
+            Item::Assistant("done".into()),
+            Item::Thinking("later".into()),
+        ];
+        let none = HashSet::new();
+        let l = layout(&items, 60, &none, false);
+        let run = l.iter().find(|l| matches!(l.style, Style::Fold(FoldKind::Tools(_), _))).unwrap();
+        assert_eq!(run.style, Style::Fold(FoldKind::Tools(ToolState::Err), false));
+        assert_eq!(run.label, "3 tool calls  ");
+        assert_eq!(run.text, "bash \u{00d7}2 \u{00b7} read");
+        assert_eq!(run.meta, "1 failed \u{00b7} 4.5s");
+        assert!(!l.iter().any(|l| matches!(l.style, Style::Tool(_))));
+        let think = l.iter().rev().find(|l| matches!(l.style, Style::Fold(FoldKind::Thinking, _))).unwrap();
+        assert_eq!(think.style, Style::Fold(FoldKind::Thinking, false));
+        assert_eq!(think.text, "later");
+        // Live: the newest thinking opens; clicking the run opens it (tool + result lines).
+        let live = layout(&items, 60, &none, true);
+        assert!(live.iter().any(|l| l.style == Style::Thinking && l.text == "later"));
+        let flipped: HashSet<u64> = [run.key].into_iter().collect();
+        let open = layout(&items, 60, &flipped, false);
+        let tools: Vec<&Line> = open.iter().filter(|l| matches!(l.style, Style::Tool(_))).collect();
+        assert_eq!(tools.len(), 3);
+        assert_eq!(tools[0].label, "\u{276f} bash  ");
+        assert_eq!(tools[0].meta, "1.5s");
+        assert_eq!(tools[0].indent, 2);
+        assert!(open.iter().any(|l| l.style == Style::ToolOut(ToolState::Err) && l.text == "\u{21b3} out"));
+    }
+
+    #[test]
+    fn attachments_are_one_paste_per_path() {
+        let p = vec![PathBuf::from("C:\\a b\\x.png"), PathBuf::from("y.rs")];
+        assert_eq!(
+            attach_bytes(&p, TermMode::BRACKETED_PASTE),
+            b"\x1b[200~C:\\a b\\x.png\x1b[201~\x1b[200~ \x1b[201~\x1b[200~y.rs\x1b[201~\x1b[200~ \x1b[201~".to_vec()
+        );
+        assert_eq!(attach_bytes(&p, TermMode::empty()), b"C:\\a b\\x.png y.rs ".to_vec());
     }
 
     #[test]
@@ -1474,9 +2196,9 @@ mod tests {
         let items = vec![
             Item::User("hi there".into()),
             Item::Assistant("# Title\n\nSome **bold** text\n- item one\n```rust\nfn main() {}\n```".into()),
-            Item::Tool { name: "bash".into(), detail: "ls".into(), state: ToolState::Ok },
+            Item::Tool { name: "bash".into(), detail: "ls".into(), state: ToolState::Ok, result: String::new(), ms: None },
         ];
-        let l = layout(&items, 40);
+        let l = layout(&items, 40, &HashSet::new(), false);
         let styles: Vec<Style> = l.iter().map(|l| l.style).collect();
         assert_eq!(styles, vec![
             Style::User,
@@ -1494,7 +2216,7 @@ mod tests {
         assert_eq!(l[4].text, "Some bold text");
         assert_eq!(l[5].text, "\u{2022} item one");
         assert_eq!(l[6].text, "fn main() {}");
-        assert_eq!(l[8].label, "bash ");
+        assert_eq!(l[8].label, "\u{276f} bash  ");
     }
 
     #[test]
