@@ -1481,6 +1481,7 @@ impl Workspace {
                 usage_rows: &self.harness.usage_rows.1,
                 queue,
                 now,
+                show_usage: !self.sidebar_shows_usage(),
             });
             let ui = self.harness.panes.entry(id).or_default();
             harness_panel::draw(&rows, prect, &mut ui.panel_scroll, cw, ch, pal, overlay);

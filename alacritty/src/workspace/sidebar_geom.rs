@@ -296,7 +296,19 @@ pub fn persist(profile: &StudioProfile) {
     });
 }
 
+/// Whether the sidebar is currently showing its USAGE limits: visible, expanded past the icon
+/// rail, and the section not folded. Other surfaces (harness Details panel) skip their copy then.
+pub fn usage_in_sidebar(visible: bool, width: f32, usage_folded: bool) -> bool {
+    visible && width >= RAIL_RENDER_MAX && !usage_folded
+}
+
 impl Workspace {
+    /// The sidebar shows USAGE limits right now (see [`usage_in_sidebar`]).
+    pub(super) fn sidebar_shows_usage(&self) -> bool {
+        let visible = self.profile.show_sidebar && !self.is_stock_single_terminal();
+        usage_in_sidebar(visible, self.sidebar.bounds.width, is_folded(&self.profile, SidebarSection::Usage))
+    }
+
     /// Whether a window pixel is on the sidebar's right-edge resize grab zone.
     fn sidebar_edge_hit(&self, px: f32, py: f32, ws: &SizeInfo) -> bool {
         if !self.profile.show_sidebar || self.is_stock_single_terminal() {
@@ -513,6 +525,14 @@ mod tests {
         assert_eq!(short_age(7200), "2h");
         assert_eq!(short_age(3 * 86_400), "3d");
         assert_eq!(short_age(30 * 86_400), "4w");
+    }
+
+    #[test]
+    fn usage_shown_in_sidebar_only_when_expanded_and_unfolded() {
+        assert!(usage_in_sidebar(true, 240.0, false));
+        assert!(!usage_in_sidebar(false, 240.0, false), "hidden sidebar");
+        assert!(!usage_in_sidebar(true, RAIL_W, false), "icon rail");
+        assert!(!usage_in_sidebar(true, 240.0, true), "USAGE folded");
     }
 
     #[test]

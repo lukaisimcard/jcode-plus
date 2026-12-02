@@ -510,6 +510,9 @@ pub struct PanelInput<'a> {
     pub usage_rows: &'a [usage::Row],
     pub queue: QueueInfo,
     pub now: u64,
+    /// Show USAGE LIMITS. False while the sidebar already shows its USAGE section (one place
+    /// per piece of info); true when the sidebar is hidden, collapsed to the rail, or folded.
+    pub show_usage: bool,
 }
 
 fn level_tone(pct: f32) -> Tone {
@@ -654,7 +657,10 @@ pub fn panel_rows(i: &PanelInput<'_>) -> Vec<PRow> {
         None => out.push(text(s("Loading\u{2026}"), Tone::Faint)),
     }
 
-    // Usage limits.
+    // Usage limits (unless the sidebar's USAGE section already shows them).
+    if !i.show_usage {
+        return out;
+    }
     out.push(PRow::Section(s("USAGE LIMITS")));
     for row in i.usage_rows {
         match row {
@@ -841,7 +847,7 @@ mod tests {
     }
 
     fn input<'a>(d: Option<&'a Details>, rows: &'a [usage::Row]) -> PanelInput<'a> {
-        PanelInput { has_session: true, meter: None, details: d, usage: None, usage_rows: rows, queue: QueueInfo::default(), now: 1_796_000_100 }
+        PanelInput { has_session: true, meter: None, details: d, usage: None, usage_rows: rows, queue: QueueInfo::default(), now: 1_796_000_100, show_usage: true }
     }
 
     #[test]
@@ -879,6 +885,12 @@ mod tests {
         assert!(rows.iter().any(|r| matches!(r, PRow::Kv { value, .. } if value == "2 messages")));
         assert!(rows.iter().any(|r| matches!(r, PRow::Kv { label, value, tone: Tone::Ok } if label == "rose \u{00b7} harness-panel" && value == "ready")));
         assert!(rows.iter().any(|r| matches!(r, PRow::Commit { hash, age, .. } if hash == "abc1234" && age == "1m")));
+        // Sidebar USAGE section visible: the panel drops its duplicate USAGE LIMITS.
+        i.show_usage = false;
+        let rows = panel_rows(&i);
+        assert!(!rows.iter().any(|r| matches!(r, PRow::Section(s) if s == "USAGE LIMITS")));
+        assert!(!rows.iter().any(|r| matches!(r, PRow::Bar { right, .. } if right == "92% \u{00b7} 1h 00m")));
+        assert!(rows.iter().any(|r| matches!(r, PRow::Section(s) if s == "CONTEXT")));
     }
 
     #[test]
