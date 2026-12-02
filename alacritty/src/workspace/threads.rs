@@ -298,6 +298,8 @@ fn scan(home: Option<PathBuf>) {
             st.store = load_store();
             st.store_loaded = true;
         }
+        // New session files (even hidden ones) may be what a fresh pane is waiting for.
+        let new_session = !st.pending_new.is_empty() && metas.iter().any(|(p, _)| !st.meta.contains_key(p));
         st.meta = metas.iter().cloned().collect();
 
         let mut threads = Vec::new();
@@ -347,7 +349,7 @@ fn scan(home: Option<PathBuf>) {
             })
             .collect();
         let mut st = state();
-        let mut changed = !heur.iter().all(|(_, s)| s.is_empty());
+        let mut changed = new_session || !heur.iter().all(|(_, s)| s.is_empty());
         for (k, s) in heur {
             st.project_heuristic.insert(k, s);
         }
@@ -809,10 +811,14 @@ fn decode_json_string(s: &str) -> (String, bool) {
     (out, false)
 }
 
+/// Our own LLM summary session (marker in title/first prompt).
+fn is_summary(m: &RawMeta) -> bool {
+    m.title.starts_with(SUMMARY_MARKER) || m.user_texts.first().is_some_and(|t| t.starts_with(SUMMARY_MARKER))
+}
+
 /// A summary session (marker in title/first prompt) untouched for 2+ minutes.
 fn is_orphan_summary(m: &RawMeta) -> bool {
-    let ours = m.title.starts_with(SUMMARY_MARKER)
-        || m.user_texts.first().is_some_and(|t| t.starts_with(SUMMARY_MARKER));
+    let ours = is_summary(m);
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     ours && now.saturating_sub(m.mtime) > 120
 }
@@ -1069,19 +1075,22 @@ fn match_new_threads(st: &mut State) {
         st.pending_new.iter().map(|(p, (t, c))| (*p, *t, c.clone())).collect();
     pending.sort_by_key(|p| p.1);
     let mut used = taken;
+    // Every scanned session, not just listed threads: a pane whose session is hidden from the
+    // lists (temp-dir cwd, probe-like first prompt) still needs its link for the harness view.
     for (pane, seen_ms, cwd) in pending {
         let best = st
-            .threads
-            .iter()
-            .filter(|t| !used.contains(&t.id))
-            .filter_map(|t| Some((t, created_ms(&t.id)?)))
+            .meta
+            .values()
+            .filter(|m| m.parent_id.is_none() && !m.is_debug && !is_summary(m))
+            .filter(|m| !used.contains(&m.id))
+            .filter_map(|m| Some((m, created_ms(&m.id)?)))
             .filter(|(_, c)| *c + 5_000 >= seen_ms && *c <= seen_ms + 30 * 60_000)
-            .filter(|(t, _)| match (&cwd, &t.working_dir) {
-                (Some(c), Some(w)) => projects::path_key(w) == *c,
+            .filter(|(m, _)| match (&cwd, &m.working_dir) {
+                (Some(c), Some(w)) => projects::path_key(Path::new(w)) == *c,
                 _ => true,
             })
             .min_by_key(|(_, c)| *c)
-            .map(|(t, _)| t.id.clone());
+            .map(|(m, _)| m.id.clone());
         if let Some(id) = best {
             used.insert(id.clone());
             st.pending_new.remove(&pane);
@@ -1270,6 +1279,31 @@ mod tests {
         m.title = "fix bug".into();
         m.parent_id = Some("p".into());
         assert!(is_hidden(&m));
+    }
+
+    #[test]
+    fn new_panes_link_to_hidden_sessions_but_not_summaries() {
+        let pane = PaneId(1);
+        let mut st = State::default();
+        st.pending_new.insert(pane, (1_796_170_531_000, None));
+        let tmp = std::env::temp_dir().join("probe").to_string_lossy().into_owned();
+        let summary = RawMeta {
+            id: "session_ant_1796170531500_aa".into(),
+            title: format!("{SUMMARY_MARKER} title"),
+            ..Default::default()
+        };
+        let hidden = RawMeta {
+            id: "session_fox_1796170532113_bb".into(),
+            title: "Reply with only pong".into(),
+            working_dir: Some(tmp),
+            ..Default::default()
+        };
+        assert!(is_hidden(&hidden));
+        st.meta.insert(PathBuf::from("a.json"), summary);
+        st.meta.insert(PathBuf::from("b.json"), hidden);
+        match_new_threads(&mut st);
+        assert_eq!(st.pane_threads.get(&pane).map(String::as_str), Some("session_fox_1796170532113_bb"));
+        assert!(st.pending_new.is_empty());
     }
 
     #[test]

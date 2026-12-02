@@ -793,6 +793,21 @@ pub fn submit_bytes(text: &str, mode: TermMode) -> Vec<u8> {
     out
 }
 
+/// Key hints under the composer: as many whole hints as fit in `cols` cells.
+fn composer_hint(cols: usize) -> String {
+    const HINTS: [&str; 5] = ["Enter send", "Shift+Enter newline", "Esc stop", "Ctrl+Shift+H terminal", "PgUp/PgDn scroll"];
+    let mut out = String::new();
+    for h in HINTS {
+        let sep = if out.is_empty() { "" } else { " \u{00b7} " };
+        if icons::cells(&out) + icons::cells(sep) + icons::cells(h) > cols {
+            break;
+        }
+        out.push_str(sep);
+        out.push_str(h);
+    }
+    out
+}
+
 fn line_at<'a>(lines: &'a [Line], extra: &'a [Line], i: usize) -> &'a Line {
     if i < lines.len() { &lines[i] } else { &extra[i - lines.len()] }
 }
@@ -921,7 +936,7 @@ impl Workspace {
         chrome::fill(&mut overlay.rects, PaneRect::new(r.x, r.y + bar_h - 1.0, r.width, 1.0), pal.border);
         let ty = text_y(r.y, bar_h - 1.0);
         let mut right = r.x + r.width - 8.0;
-        let btn_label = "\u{2328} Terminal".to_string();
+        let btn_label = "\u{276f} Terminal".to_string();
         let bw = text_px(icons::cells(&btn_label), cw) + 14.0;
         if right - bw > r.x + 80.0 {
             right -= bw;
@@ -1033,8 +1048,8 @@ impl Workspace {
         }
         push(overlay, br.x + 7.0, text_y(br.y, bh), blabel.to_string(), if enabled { bfg } else { faint }, bfill);
         self.harness.hits.push((br, id, bhit));
-        let hint = "Enter send \u{00b7} Shift+Enter newline \u{00b7} Esc stop \u{00b7} PgUp/PgDn scroll \u{00b7} Ctrl+Shift+H terminal";
-        push(overlay, col_x + 2.0, text_y(comp.y + comp.height + 4.0, hint_h), icons::clip_cells(hint, col_cells), faint, bg);
+        let hint = composer_hint(col_cells);
+        push(overlay, col_x + 2.0, text_y(comp.y + comp.height + 4.0, hint_h), hint, faint, bg);
 
         // --- Timeline.
         let top = r.y + bar_h + 8.0;
@@ -1079,7 +1094,8 @@ impl Workspace {
         let scroll = ui.scroll;
 
         if total == 0 {
-            let msg = if session.is_none() { "Waiting for the jcode session..." } else if tl.is_none() { "Loading..." } else { "Start a conversation with jcode" };
+            // A new pane has no session file until its first prompt: invite one instead of waiting.
+            let msg = if session.is_some() && tl.is_none() { "Loading..." } else { "Start a conversation with jcode" };
             let w = text_px(icons::cells(msg), cw);
             push(overlay, (r.x + (r.width - w) * 0.5).round(), text_y(top + (bottom - top) * 0.4, lh), msg.to_string(), faint, bg);
             return;
@@ -1409,6 +1425,14 @@ mod tests {
         let b = submit_bytes("a\nb\x1b", TermMode::BRACKETED_PASTE);
         assert_eq!(b, b"\x1b[200~a\nb\x1b[201~\r".to_vec());
         assert_eq!(submit_bytes("a\nb", TermMode::empty()), b"a b\r".to_vec());
+    }
+
+    #[test]
+    fn composer_hint_keeps_whole_hints() {
+        assert_eq!(composer_hint(12), "Enter send");
+        assert_eq!(composer_hint(32), "Enter send \u{00b7} Shift+Enter newline");
+        assert!(composer_hint(200).contains("PgUp/PgDn scroll"));
+        assert_eq!(composer_hint(3), "");
     }
 
     #[test]

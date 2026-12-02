@@ -1400,7 +1400,7 @@ impl Workspace {
 
                 // Right-aligned subtle icon buttons; background only on hover.
                 let is_term = pane.is_some_and(Pane::is_terminal);
-                let view_sym = if self.harness_on(pane_id) { "\u{2328}" } else { "\u{2630}" };
+                let view_sym = if self.harness_on(pane_id) { "\u{276f}" } else { "\u{2630}" };
                 let mut btns = vec![
                     (Icon::Close.glyph(), PaneHeaderAction::Close(pane_id), pal.danger),
                     (Icon::Popout.glyph(), PaneHeaderAction::Detach(pane_id), pal.text_muted),

@@ -143,7 +143,7 @@ impl StatusBarLayout {
         };
         let update_label = p.update.unwrap_or_default();
         let view_label = match p.harness {
-            Some(true) => "\u{2328} Terminal view",
+            Some(true) => "\u{276f} Terminal view",
             Some(false) => "\u{2630} Harness view",
             None => "",
         };
