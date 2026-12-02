@@ -832,6 +832,12 @@ impl Workspace {
         (self.harness_on(id) && self.panes.get(&id).is_some_and(|p| p.is_terminal())).then_some(id)
     }
 
+    /// Pane `id` is in harness view with its details panel showing (as of the last frame).
+    pub fn harness_panel_open(&self, id: PaneId) -> bool {
+        let h = &self.harness;
+        h.panes.get(&id).is_some_and(|u| if u.wide { !h.panel_off } else { h.panel_peek })
+    }
+
     /// Switch pane `id` between terminal and harness view. Returns the new state.
     pub fn set_harness(&mut self, id: PaneId, on: bool) -> bool {
         if !self.panes.get(&id).is_some_and(|p| p.is_terminal()) {

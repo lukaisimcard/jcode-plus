@@ -1580,7 +1580,9 @@ impl Workspace {
                 .as_ref()
                 .and_then(|d| self.git_branch.branch_for(d));
             let path_s = project_dir.as_ref().map(|d| d.display().to_string());
-            let context = self.ext.meter().map(|m| (m.label(), m.frac()));
+            // The focused harness pane's details panel already shows the context meter.
+            let panel_meter = self.harness_focused().is_some_and(|id| self.harness_panel_open(id));
+            let context = self.ext.meter().filter(|_| !panel_meter).map(|m| (m.label(), m.frac()));
             let update_pill = crate::updater::pill();
             let params = status_bar::StatusBarParams {
                 window_width: win_w,
