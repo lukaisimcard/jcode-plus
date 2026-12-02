@@ -746,7 +746,7 @@ pub fn build_section(
     let (cw, ch, row_h) = (m.cell_w, m.cell_h, m.row_h);
     let max_chars = ((m.inner_w - 14.0) / cw).floor().max(4.0) as usize;
     let text_y = |y: f32, h: f32| (y + (h - ch) * 0.5).round().max(y + 1.0);
-    let hover_bg = chrome::mix(pal.sidebar_bg, pal.pill_bg, 0.7);
+    let hover_bg = pal.hover_on(pal.sidebar_bg);
 
     if m.draw_header {
         if cur_y + ch + 4.0 >= m.limit_y {
@@ -761,7 +761,7 @@ pub fn build_section(
             break;
         }
         let two_line = !row.summary.is_empty() && cur_y + row_h + ch < m.limit_y;
-        let h = if two_line { (row_h + ch - 2.0).round() } else { row_h };
+        let h = if two_line { (row_h + ch).round() } else { row_h };
         let r = PaneRect::new(m.pad_x, cur_y, m.inner_w, h);
         let hovered = is_hover(view.hover, r);
         let bg = if row.active {
@@ -779,8 +779,10 @@ pub fn build_section(
         }
         let name = ellipsize(&row.name, max_chars);
         let name_len = name.chars().count();
-        let ty = text_y(cur_y, row_h);
-        let fg = if row.active { pal.text_primary } else { chrome::mix(pal.text_muted, pal.text_primary, 0.6) };
+        let ty = if two_line { (cur_y + (row_h - ch) * 0.5).round().max(cur_y + 1.0) } else { text_y(cur_y, row_h) };
+        // Hierarchy: name (bright) > parent / summary (faint).
+        let fg = if row.active || hovered { pal.text_primary } else { crate::workspace::sidebar::title_fg(pal) };
+        let sub_fg = if row.active || hovered { pal.text_muted } else { pal.text_faint() };
         push_text(text, r.x + 8.0, ty, name, fg, bg);
         let remaining = max_chars.saturating_sub(name_len + 2);
         if remaining >= 5 && !row.parent.is_empty() {
@@ -789,13 +791,13 @@ pub fn build_section(
                 r.x + 8.0 + text_px(name_len + 2, cw),
                 ty,
                 ellipsize_left(&row.parent, remaining),
-                pal.text_muted,
+                sub_fg,
                 bg,
             );
         }
         if two_line {
-            let sy = (ty + ch - 1.0).round();
-            push_text(text, r.x + 8.0, sy, ellipsize(&row.summary, max_chars), pal.text_muted, bg);
+            let sy = (ty + ch + 1.0).round();
+            push_text(text, r.x + 8.0, sy, ellipsize(&row.summary, max_chars), sub_fg, bg);
         }
         zones.push((r, SidebarHit::Project(ProjectHit::Select(i))));
         cur_y += h + 2.0;
@@ -862,7 +864,7 @@ fn build_input(
     let (cw, ch, row_h) = (m.cell_w, m.cell_h, m.row_h);
     let max_chars = ((m.inner_w - 14.0) / cw).floor().max(4.0) as usize;
     let text_y = |y: f32, h: f32| (y + (h - ch) * 0.5).round().max(y + 1.0);
-    let hover_bg = chrome::mix(pal.sidebar_bg, pal.pill_bg, 0.7);
+    let hover_bg = pal.hover_on(pal.sidebar_bg);
     let field_bg = pal.pane_bg;
 
     // "in <parent>" caption.

@@ -43,6 +43,7 @@ pub mod dictation;
 pub mod dropdown;
 pub mod effort_picker;
 pub mod harness;
+pub mod harness_panel;
 pub mod history;
 pub mod ext_views;
 pub mod icons;
@@ -2317,6 +2318,18 @@ impl Workspace {
         }
         if self.themes_wheel(delta) {
             return true;
+        }
+        // Left sidebar: scroll its section list (consumed even when it fits, so the terminal
+        // underneath never scrolls from a wheel over the sidebar).
+        if let Some((x, y)) = self.hover_pos {
+            if self.profile.show_sidebar
+                && !self.is_stock_single_terminal()
+                && self.sidebar.bounds.width > 0.0
+                && self.sidebar.bounds.contains(x, y)
+            {
+                self.sidebar.wheel(delta);
+                return true;
+            }
         }
         if self.harness_wheel(delta) {
             return true;

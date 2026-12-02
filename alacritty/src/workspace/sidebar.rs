@@ -19,6 +19,14 @@ use crate::workspace::usage;
 
 /// Max RECENT thread rows.
 const RECENT_ROWS: usize = 6;
+/// Content below this many pixels past the scroll viewport top is not laid out at all.
+const VIRTUAL_H: f32 = 12_000.0;
+/// Wheel notch = this many sidebar rows.
+const WHEEL_ROWS: f32 = 3.0;
+/// Gap between a section body and the next header.
+const SECTION_GAP: f32 = 14.0;
+/// Gap after a folded section header.
+const FOLDED_GAP: f32 = 6.0;
 /// Show right-aligned ages only when a row has room for this many chars.
 const AGE_MIN_CHARS: usize = 20;
 
@@ -115,6 +123,14 @@ pub struct SidebarLayout {
     pub agents: Vec<ActiveAgent>,
     /// HISTORY section state (rows rebuilt with RECENT).
     pub history: HistoryUi,
+    /// Vertical scroll offset of the section list (px, clamped to the overflow).
+    scroll: f32,
+    /// Height of the scrollable section content laid out last frame.
+    content_h: f32,
+    /// Height of the scroll viewport last frame (between the CTA and the footer).
+    view_h: f32,
+    /// Row height last frame, for line-based wheel steps.
+    line_px: f32,
 }
 
 impl Default for SidebarLayout {
@@ -133,6 +149,10 @@ impl Default for SidebarLayout {
             usage_gen: u64::MAX,
             agents: Vec::new(),
             history: HistoryUi::default(),
+            scroll: 0.0,
+            content_h: 0.0,
+            view_h: 0.0,
+            line_px: 24.0,
         }
     }
 }
@@ -161,9 +181,79 @@ pub(crate) fn split_row(left: &str, right: &str, max: usize) -> (String, Option<
     }
 }
 
+/// Clamp a scroll offset to `[0, content - view]`.
+pub(crate) fn clamp_scroll(scroll: f32, content_h: f32, view_h: f32) -> f32 {
+    scroll.clamp(0.0, (content_h - view_h).max(0.0)).round()
+}
+
+/// Vertically clip `r` to `[top, bottom)`; false when nothing is left.
+fn clip_rect(r: &mut PaneRect, top: f32, bottom: f32) -> bool {
+    let y0 = r.y.max(top);
+    let y1 = (r.y + r.height).min(bottom);
+    r.y = y0;
+    r.height = y1 - y0;
+    r.height >= 0.5
+}
+
+/// Section header label color: softer than row titles, still readable (>= 3:1, falling back
+/// toward `text_muted` on low-contrast themes).
+pub(crate) fn header_fg(pal: &StudioPalette) -> crate::display::color::Rgb {
+    for t in [0.18, 0.12, 0.06] {
+        let c = chrome::mix(pal.text_muted, pal.sidebar_bg, t);
+        if crate::workspace::theme::contrast(c, pal.sidebar_bg) >= 3.2 {
+            return c;
+        }
+    }
+    pal.text_muted
+}
+
+/// Row title color (idle): between muted and primary so titles stand out from subtitles.
+pub(crate) fn title_fg(pal: &StudioPalette) -> crate::display::color::Rgb {
+    chrome::mix(pal.text_muted, pal.text_primary, 0.55)
+}
+
+/// Scrollbar thumb `(x, width, top, height)` for a sidebar whose right edge is at `right`.
+pub(crate) fn scrollbar_thumb(right: f32, view_top: f32, view_h: f32, content_h: f32, scroll: f32) -> (f32, f32, f32, f32) {
+    let w = 3.0;
+    let x = (right - 1.0 - w - 3.0).round();
+    let h = (view_h * (view_h / content_h.max(1.0))).clamp(view_h.min(24.0), view_h).round();
+    let max_scroll = (content_h - view_h).max(1.0);
+    let top = (view_top + (view_h - h) * (scroll / max_scroll).clamp(0.0, 1.0)).round();
+    (x, w, top, h)
+}
+
 impl SidebarLayout {
     pub fn hit_test(&self, px: f32, py: f32) -> Option<SidebarHit> {
         self.zones.iter().find(|z| z.rect.contains(px, py)).map(|z| z.hit.clone())
+    }
+
+    /// Current scroll offset (px).
+    pub fn scroll(&self) -> f32 {
+        self.scroll
+    }
+
+    /// Whether the section list overflows its viewport.
+    pub fn overflows(&self) -> bool {
+        self.content_h > self.view_h + 0.5
+    }
+
+    /// Scroll by a wheel delta (positive y = towards the top, like winit). Line deltas move
+    /// `WHEEL_ROWS` rows per notch, pixel deltas (touchpads) move 1:1. Returns true when the
+    /// offset changed.
+    pub fn wheel(&mut self, delta: winit::event::MouseScrollDelta) -> bool {
+        let dy = match delta {
+            winit::event::MouseScrollDelta::LineDelta(_, y) => y * WHEEL_ROWS * self.line_px,
+            winit::event::MouseScrollDelta::PixelDelta(p) => p.y as f32,
+        };
+        self.scroll_by(-dy)
+    }
+
+    /// Move the offset by `dy` px (positive = reveal content further down).
+    pub fn scroll_by(&mut self, dy: f32) -> bool {
+        let next = clamp_scroll(self.scroll + dy, self.content_h, self.view_h);
+        let changed = (next - self.scroll).abs() >= 0.5;
+        self.scroll = next;
+        changed
     }
 
     /// Group RECENT sessions under the active project folder.
@@ -219,8 +309,8 @@ impl SidebarLayout {
         rects: &mut Vec<OverlayRect>,
         text: &mut Vec<OverlayTextLine>,
     ) -> bool {
-        let h = (cell_h + 6.0).round();
-        let r = PaneRect::new(pad_x, (*cur_y - 3.0).round(), inner_w, h);
+        let h = (cell_h + 8.0).round();
+        let r = PaneRect::new(pad_x, (*cur_y - 4.0).round(), inner_w, h);
         let hovered = is_hover(opts.hover, r);
         let bg = if hovered { pal.hover_on(pal.sidebar_bg) } else { pal.sidebar_bg };
         if hovered {
@@ -228,8 +318,10 @@ impl SidebarLayout {
         }
         let folded = opts.is_folded(s);
         let chevron = if folded { Icon::Folded.glyph() } else { Icon::Unfolded.glyph() };
-        let fg = if hovered { pal.text_primary } else { pal.text_muted };
-        text.push(OverlayTextLine { x: pad_x + 2.0, y: *cur_y, text: chevron.into(), fg, bg });
+        let fg = if hovered { pal.text_primary } else { header_fg(pal) };
+        // The chevron is a hint, not content: one step fainter than the label.
+        let chev_fg = if hovered { pal.text_muted } else { pal.text_faint() };
+        text.push(OverlayTextLine { x: pad_x + 2.0, y: *cur_y, text: chevron.into(), fg: chev_fg, bg });
         let max = ((inner_w - 4.0) / cell_w).floor().max(4.0) as usize - 2;
         text.push(OverlayTextLine {
             x: (pad_x + 2.0 + text_px(2, cell_w)).round(),
@@ -239,7 +331,7 @@ impl SidebarLayout {
             bg,
         });
         self.zones.push(HitZone { rect: r, hit: SidebarHit::ToggleSection(s) });
-        *cur_y += h;
+        *cur_y += h + 2.0;
         !folded
     }
 
@@ -302,7 +394,9 @@ impl SidebarLayout {
         let pad_x = (ax + 10.0).round();
         let inner_w = (aw - 21.0).max(40.0);
         let max_chars = ((inner_w - 14.0) / cell_w).floor().max(4.0) as usize;
-        let row_h = (cell_h + 6.0).round().max(20.0);
+        // Roomy rows: ~10px of air around each line of text.
+        let row_h = (cell_h + 10.0).round().max(24.0);
+        self.line_px = row_h;
         let mut cur_y = (ay + 10.0).round();
         let limit_y = (ay + ah - row_h - 12.0).round();
         let hover_bg = pal.hover_on(pal.sidebar_bg);
@@ -360,8 +454,29 @@ impl SidebarLayout {
                 bg: inner,
             });
             self.zones.push(HitZone { rect: chev, hit: SidebarHit::ToggleCollapse });
-            cur_y += cta_h + 14.0;
+            cur_y += cta_h + 10.0;
         }
+
+        // Scrollable section list between the pinned CTA and the pinned footer. Sections are
+        // laid out in content space (as if scroll were 0, with no height limit), then shifted
+        // by the scroll offset and clipped to the viewport; hit zones follow the same mapping.
+        let footer_r = PaneRect::new(pad_x, (ay + ah - row_h - 6.0).round(), inner_w, row_h);
+        let view_top = cur_y;
+        let view_bottom = (footer_r.y - 6.0).round().max(view_top);
+        let view = PaneRect::new(ax, view_top, (aw - 1.0).max(0.0), view_bottom - view_top);
+        let (r0, t0, z0) = (rects.len(), text.len(), self.zones.len());
+        self.view_h = view.height;
+        self.scroll = clamp_scroll(self.scroll, self.content_h, self.view_h);
+        let scroll = self.scroll;
+        let in_view = opts.hover.is_some_and(|(x, y)| view.contains(x, y));
+        let content_hover = opts.hover.filter(|_| in_view).map(|(x, y)| (x, y + scroll));
+        let sidebar_hovered = opts.hover.is_some_and(|(x, y)| area.contains(x, y));
+        let opts = &SidebarOpts { hover: content_hover, ..*opts };
+        if let Some(view) = self.projects.as_mut() {
+            view.hover = content_hover;
+        }
+        let limit_y = view_top + VIRTUAL_H;
+        cur_y += 4.0;
 
         // Section ACTIVE: jcode panes working / stopped, with Stop / Resume.
         if !self.agents.is_empty() && cur_y + cell_h + 4.0 < limit_y {
@@ -384,9 +499,9 @@ impl SidebarLayout {
                     &self.agents, &metrics, cur_y, opts.hover, pal, rects, text, &mut zones,
                 );
                 self.zones.extend(zones.into_iter().map(|(rect, hit)| HitZone { rect, hit }));
-                cur_y += 10.0;
+                cur_y += SECTION_GAP;
             } else {
-                cur_y += 4.0;
+                cur_y += FOLDED_GAP;
             }
         }
 
@@ -408,12 +523,14 @@ impl SidebarLayout {
                         draw_header: false,
                     };
                     let mut zones = Vec::new();
-                    cur_y = projects::build_section(&view, &metrics, cur_y, pal, rects, text, &mut zones);
+                    // build_section ends with its own 10px gap.
+                    cur_y = projects::build_section(&view, &metrics, cur_y, pal, rects, text, &mut zones)
+                        + (SECTION_GAP - 10.0);
                     self.zones.extend(zones.into_iter().map(|(rect, hit)| HitZone { rect, hit }));
                     self.projects = Some(view);
                 }
             } else {
-                cur_y += 4.0;
+                cur_y += FOLDED_GAP;
             }
         }
 
@@ -424,7 +541,7 @@ impl SidebarLayout {
                 rects, text,
             );
             if open {
-                for tab in tabs.iter().take(6) {
+                for tab in tabs {
                     if cur_y + row_h >= limit_y {
                         break;
                     }
@@ -458,7 +575,7 @@ impl SidebarLayout {
                         if tab.pane_count > 1 { format!("[{}]", tab.pane_count) } else { String::new() };
                     let (line, rcol) = split_row(&left, &right, max_chars);
                     let ty = text_y(cur_y, row_h);
-                    let fg = if tab.active { pal.text_primary } else { pal.text_muted };
+                    let fg = if tab.active || hovered { pal.text_primary } else { title_fg(pal) };
                     text.push(OverlayTextLine { x: (r.x + 8.0).round(), y: ty, text: line, fg, bg });
                     if let Some(col) = rcol {
                         text.push(OverlayTextLine {
@@ -472,9 +589,9 @@ impl SidebarLayout {
                     self.zones.push(HitZone { rect: r, hit: SidebarHit::SelectTab(tab.index) });
                     cur_y += row_h + 2.0;
                 }
-                cur_y += 10.0;
+                cur_y += SECTION_GAP;
             } else {
-                cur_y += 4.0;
+                cur_y += FOLDED_GAP;
             }
         }
 
@@ -504,7 +621,7 @@ impl SidebarLayout {
                     };
                     let (line, rcol) = split_row(&row.label, &age, max_chars);
                     let ty = text_y(cur_y, row_h);
-                    let fg = if hovered { pal.text_primary } else { pal.text_muted };
+                    let fg = if hovered { pal.text_primary } else { title_fg(pal) };
                     text.push(OverlayTextLine { x: (r.x + 8.0).round(), y: ty, text: line, fg, bg });
                     if let Some(col) = rcol {
                         text.push(OverlayTextLine {
@@ -519,12 +636,12 @@ impl SidebarLayout {
                         rect: r,
                         hit: SidebarHit::ResumeSession(row.id.clone()),
                     });
-                    cur_y += row_h + 1.0;
+                    cur_y += row_h + 2.0;
                 }
                 self.recent_rows = rows;
-                cur_y += 10.0;
+                cur_y += SECTION_GAP;
             } else {
-                cur_y += 4.0;
+                cur_y += FOLDED_GAP;
             }
         }
 
@@ -550,9 +667,9 @@ impl SidebarLayout {
                     pal, rects, text, &mut zones,
                 );
                 self.zones.extend(zones.into_iter().map(|(rect, hit)| HitZone { rect, hit }));
-                cur_y += 10.0;
+                cur_y += SECTION_GAP;
             } else {
-                cur_y += 4.0;
+                cur_y += FOLDED_GAP;
             }
         }
 
@@ -564,9 +681,9 @@ impl SidebarLayout {
             );
             if open {
                 cur_y = self.build_usage(pad_x, inner_w, cur_y, limit_y, row_h, cell_w, cell_h, max_chars, opts, pal, rects, text);
-                cur_y += 10.0;
+                cur_y += SECTION_GAP;
             } else {
-                cur_y += 4.0;
+                cur_y += FOLDED_GAP;
             }
         }
 
@@ -601,17 +718,58 @@ impl SidebarLayout {
                         x: (r.x + 8.0).round(),
                         y: text_y(cur_y, row_h),
                         text: icons::labeled(icon.prefix(), label, max_chars),
-                        fg: if hovered { pal.text_primary } else { pal.text_muted },
+                        fg: if hovered { pal.text_primary } else { title_fg(pal) },
                         bg,
                     });
                     self.zones.push(HitZone { rect: r, hit: SidebarHit::OpenView(kind) });
-                    cur_y += row_h + 1.0;
+                    cur_y += row_h + 2.0;
                 }
             }
         }
 
+        // Map the section list into the viewport.
+        self.content_h = (cur_y - view_top).max(0.0);
+        self.scroll = clamp_scroll(self.scroll, self.content_h, self.view_h);
+        let scroll = self.scroll;
+        let mut tail = rects.split_off(r0);
+        tail.retain_mut(|r| {
+            let mut pr = PaneRect::new(r.x, r.y - scroll, r.width, r.height);
+            let keep = clip_rect(&mut pr, view_top, view_bottom);
+            r.y = pr.y;
+            r.height = pr.height;
+            keep
+        });
+        rects.append(&mut tail);
+        let mut tail = text.split_off(t0);
+        // Text cannot be clipped mid-glyph: keep only lines fully inside the viewport.
+        tail.retain_mut(|l| {
+            l.y -= scroll;
+            l.y >= view_top - 1.0 && l.y + cell_h <= view_bottom + 1.0
+        });
+        text.append(&mut tail);
+        let mut zones = self.zones.split_off(z0);
+        zones.retain_mut(|z| {
+            z.rect.y -= scroll;
+            clip_rect(&mut z.rect, view_top, view_bottom)
+        });
+        self.zones.append(&mut zones);
+
+        // Overflow affordances: hairlines where content is cut off, plus a slim scrollbar thumb
+        // that brightens while the pointer is over the sidebar.
+        let max_scroll = (self.content_h - self.view_h).max(0.0);
+        if max_scroll > 0.5 && view.height > 8.0 {
+            if scroll > 0.5 {
+                chrome::fill_a(rects, PaneRect::new(pad_x, view_top, inner_w, 1.0), pal.border, 0.9);
+            }
+            if scroll < max_scroll - 0.5 {
+                chrome::fill_a(rects, PaneRect::new(pad_x, view_bottom - 1.0, inner_w, 1.0), pal.border, 0.9);
+            }
+            let (x, w, top, h) = scrollbar_thumb(ax + aw, view_top, view.height, self.content_h, scroll);
+            let alpha = if sidebar_hovered { 0.55 } else { 0.28 };
+            chrome::rounded_rect_r(rects, PaneRect::new(x, top, w, h), pal.text_muted, alpha, 1);
+        }
+
         // Bottom theme selector line pinned at the footer.
-        let footer_r = PaneRect::new(pad_x, (ay + ah - row_h - 6.0).round(), inner_w, row_h);
         if st.bubbles {
             // Frutiger style hook: a few soft bubbles above the footer.
             let by = footer_r.y - 14.0;
@@ -1014,5 +1172,135 @@ mod tests {
         let (l, c) = split_row("a long thread summary title", "2h", 12);
         assert_eq!(c, None);
         assert_eq!(l.chars().count(), 12);
+    }
+
+    fn build_tabs(sb: &mut SidebarLayout, n: usize, h: f32, hover: Option<(f32, f32)>) -> (Vec<OverlayRect>, Vec<OverlayTextLine>) {
+        let pal = StudioProfile::default().palette();
+        let titles: Vec<String> = (0..n).map(|i| format!("thread {i:02}")).collect();
+        let tabs: Vec<_> = titles
+            .iter()
+            .enumerate()
+            .map(|(i, t)| SidebarTabItem { index: i, title: t, active: i == 0, has_unread: false, pane_count: 1 })
+            .collect();
+        let opts = SidebarOpts { hover, ..Default::default() };
+        let (mut rects, mut text) = (Vec::new(), Vec::new());
+        sb.build(PaneRect::new(0.0, 30.0, 240.0, h), 8.0, 16.0, &tabs, "T3", &opts, &pal, &mut rects, &mut text);
+        (rects, text)
+    }
+
+    fn fresh() -> SidebarLayout {
+        let mut sb = SidebarLayout { recent_dirty: false, ..Default::default() };
+        sb.recent_gen = threads::generation();
+        sb
+    }
+
+    fn tab_at(sb: &SidebarLayout, x: f32, y: f32) -> Option<usize> {
+        match sb.hit_test(x, y) {
+            Some(SidebarHit::SelectTab(i)) => Some(i),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn overflowing_list_scrolls_with_wheel_and_clamps() {
+        use winit::dpi::PhysicalPosition;
+        use winit::event::MouseScrollDelta;
+        let mut sb = fresh();
+        let (_, text) = build_tabs(&mut sb, 40, 500.0, None);
+        assert!(sb.overflows());
+        // All rows are laid out (no 6-row cap) but the overflow is clipped away.
+        assert!(text.iter().any(|l| l.text.contains("thread 00")));
+        assert!(!text.iter().any(|l| l.text.contains("thread 39")));
+        let first = sb.zones.iter().find(|z| matches!(z.hit, SidebarHit::SelectTab(_))).unwrap().rect;
+        let (px, py) = (first.x + 20.0, first.y + first.height / 2.0);
+        assert_eq!(tab_at(&sb, px, py), Some(0));
+
+        // One wheel notch down scrolls three rows.
+        assert!(sb.wheel(MouseScrollDelta::LineDelta(0.0, -1.0)));
+        assert_eq!(sb.scroll(), (3.0 * sb.line_px).round());
+        let (_, text) = build_tabs(&mut sb, 40, 500.0, None);
+        let under = tab_at(&sb, px, py).expect("a thread row under the pointer");
+        assert!(under >= 2, "hit-test follows the scroll offset: {under}");
+        assert!(!text.iter().any(|l| l.text.contains("thread 00")));
+
+        // Touchpad pixel deltas move 1:1; scrolling far past the end clamps.
+        let before = sb.scroll();
+        assert!(sb.wheel(MouseScrollDelta::PixelDelta(PhysicalPosition::new(0.0, -10.0))));
+        assert_eq!(sb.scroll(), before + 10.0);
+        sb.wheel(MouseScrollDelta::LineDelta(0.0, -500.0));
+        let max = sb.scroll();
+        assert!(!sb.wheel(MouseScrollDelta::LineDelta(0.0, -1.0)), "clamped at the bottom");
+        let (_, text) = build_tabs(&mut sb, 40, 500.0, None);
+        assert_eq!(sb.scroll(), max);
+        assert!(text.iter().any(|l| l.text.ends_with(" Shortcuts")), "bottom of the list reachable");
+        sb.wheel(MouseScrollDelta::LineDelta(0.0, 500.0));
+        assert_eq!(sb.scroll(), 0.0);
+    }
+
+    #[test]
+    fn clipped_content_stays_inside_viewport_and_pinned_chrome_is_kept() {
+        let mut sb = fresh();
+        build_tabs(&mut sb, 40, 500.0, None);
+        sb.scroll_by(57.0);
+        let (rects, text) = build_tabs(&mut sb, 40, 500.0, Some((100.0, 300.0)));
+        let cta = sb.zones.iter().find(|z| z.hit == SidebarHit::NewSession).unwrap().rect;
+        let footer = sb.zones.iter().find(|z| z.hit == SidebarHit::CycleTheme).unwrap().rect;
+        for z in &sb.zones {
+            if matches!(z.hit, SidebarHit::NewSession | SidebarHit::ToggleCollapse | SidebarHit::CycleTheme) {
+                continue;
+            }
+            assert!(z.rect.y >= cta.y + cta.height, "{:?}", z.hit);
+            assert!(z.rect.y + z.rect.height <= footer.y, "{:?}", z.hit);
+        }
+        for l in &text {
+            if l.text.contains("thread") {
+                assert!(l.y >= cta.y + cta.height && l.y + 16.0 <= footer.y, "{}", l.text);
+            }
+        }
+        assert!(text.iter().any(|l| l.text.ends_with("New Thread")));
+        assert!(text.iter().any(|l| l.text.contains("Theme: T3")));
+        // Slim scrollbar thumb at the right edge.
+        assert!(rects.iter().any(|r| r.width == 3.0 && r.x > 220.0));
+    }
+
+    #[test]
+    fn short_list_does_not_scroll() {
+        use winit::event::MouseScrollDelta;
+        let mut sb = fresh();
+        let (rects, _) = build_tabs(&mut sb, 2, 900.0, None);
+        assert!(!sb.overflows());
+        assert!(!sb.wheel(MouseScrollDelta::LineDelta(0.0, -3.0)));
+        assert_eq!(sb.scroll(), 0.0);
+        assert!(!rects.iter().any(|r| r.width == 3.0 && r.x > 220.0));
+    }
+
+    #[test]
+    fn scrollbar_thumb_geometry() {
+        let (x, w, top, h) = scrollbar_thumb(240.0, 100.0, 400.0, 800.0, 0.0);
+        assert_eq!((x, w, top, h), (233.0, 3.0, 100.0, 200.0));
+        let (_, _, top, h) = scrollbar_thumb(240.0, 100.0, 400.0, 800.0, 400.0);
+        assert_eq!(top + h, 500.0);
+        let (_, _, _, h) = scrollbar_thumb(240.0, 100.0, 400.0, 100_000.0, 0.0);
+        assert_eq!(h, 24.0);
+        assert_eq!(clamp_scroll(-5.0, 800.0, 400.0), 0.0);
+        assert_eq!(clamp_scroll(900.0, 800.0, 400.0), 400.0);
+        assert_eq!(clamp_scroll(50.0, 300.0, 400.0), 0.0);
+    }
+
+    #[test]
+    fn hierarchy_colors_are_readable_in_every_theme_and_style() {
+        use crate::workspace::theme::{contrast, StudioThemeId, UiStyle};
+        for theme in StudioThemeId::ALL {
+            for ui_style in UiStyle::ALL {
+                let pal = StudioProfile { theme, ui_style, ..Default::default() }.palette();
+                let bg = pal.sidebar_bg;
+                let (hdr, title, sub) = (header_fg(&pal), title_fg(&pal), pal.text_faint());
+                let name = format!("{theme:?}/{ui_style:?}");
+                assert!(contrast(title, bg) >= 4.5, "{name} title {}", contrast(title, bg));
+                assert!(contrast(hdr, bg) >= contrast(pal.text_muted, bg).min(3.0), "{name} header {}", contrast(hdr, bg));
+                assert!(contrast(title, bg) > contrast(hdr, bg), "{name}");
+                assert!(contrast(hdr, bg) >= contrast(sub, bg) - 0.05, "{name}");
+            }
+        }
     }
 }
