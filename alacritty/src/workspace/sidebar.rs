@@ -228,11 +228,13 @@ impl SidebarLayout {
     }
 
     /// Current scroll offset (px).
+    #[cfg(test)]
     pub fn scroll(&self) -> f32 {
         self.scroll
     }
 
     /// Whether the section list overflows its viewport.
+    #[cfg(test)]
     pub fn overflows(&self) -> bool {
         self.content_h > self.view_h + 0.5
     }
