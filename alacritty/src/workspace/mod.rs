@@ -1547,6 +1547,12 @@ impl Workspace {
             self.sync_projects_view();
             self.sidebar.usage = Some(usage::snapshot(self.sidebar.wake.as_ref()));
             self.sidebar.agents = self.all_agents();
+            self.sidebar.open_sessions.clear();
+            for id in self.panes.keys() {
+                if let Some(s) = session_store::pane_session(*id) {
+                    self.sidebar.open_sessions.push(s);
+                }
+            }
             let side_opts = self.sidebar_opts();
             let side_tabs: Vec<SidebarTabItem<'_>> = self
                 .tabs
@@ -1565,7 +1571,6 @@ impl Workspace {
                 cw,
                 ch,
                 &side_tabs,
-                self.profile.theme_label(),
                 &side_opts,
                 &pal,
                 &mut overlay.rects,
@@ -2012,9 +2017,6 @@ impl Workspace {
                         }
                     },
                     SidebarHit::SelectTab(i) => self.select_tab(i),
-                    SidebarHit::ResumeSession(id) => {
-                        self.open_thread(&id, config, *window_size, window_id, proxy);
-                    },
                     SidebarHit::OpenView(kind) => {
                         if ext_views::is_ext(kind) {
                             self.open_ext_view(kind);
@@ -2032,9 +2034,6 @@ impl Workspace {
                         if let Ok(pane) = self.spawn_default_pane(config, *window_size, window_id, proxy) {
                             self.split_active_pane(pane, SplitAxis::Vertical, true);
                         }
-                    },
-                    SidebarHit::CycleTheme => {
-                        self.apply_studio_action("custom:theme");
                     },
                     SidebarHit::Project(hit) => {
                         self.handle_project_hit(hit, config, window_size, window_id, proxy);

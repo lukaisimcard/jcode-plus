@@ -32,36 +32,25 @@ pub const PTY_THROTTLE: Duration = Duration::from_millis(50);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SidebarSection {
     Projects,
+    /// Open tabs, then the active project's past sessions (expandable to prompts / replies).
     Threads,
-    Recent,
     Usage,
     Views,
     /// jcode panes working / stopped in this window.
     Active,
-    /// Past sessions of the active project with their prompts / replies.
-    History,
 }
 
 impl SidebarSection {
-    pub const ALL: [SidebarSection; 7] = [
-        Self::Projects,
-        Self::Threads,
-        Self::Recent,
-        Self::Views,
-        Self::Usage,
-        Self::Active,
-        Self::History,
-    ];
+    pub const ALL: [SidebarSection; 5] =
+        [Self::Projects, Self::Threads, Self::Views, Self::Usage, Self::Active];
 
     pub fn key(self) -> &'static str {
         match self {
             Self::Projects => "projects",
             Self::Threads => "threads",
-            Self::Recent => "recent",
             Self::Usage => "usage",
             Self::Views => "views",
             Self::Active => "active",
-            Self::History => "history",
         }
     }
 
@@ -69,11 +58,9 @@ impl SidebarSection {
         match self {
             Self::Projects => "PROJECTS",
             Self::Threads => "THREADS",
-            Self::Recent => "RECENT",
             Self::Usage => "USAGE",
             Self::Views => "VIEWS",
             Self::Active => "ACTIVE",
-            Self::History => "HISTORY",
         }
     }
 }
@@ -515,10 +502,10 @@ mod tests {
     #[test]
     fn folds_toggle_and_ages() {
         let mut p = profile();
-        assert!(!is_folded(&p, SidebarSection::Recent));
-        assert!(toggle_fold(&mut p, SidebarSection::Recent));
-        assert!(is_folded(&p, SidebarSection::Recent));
-        set_folded(&mut p, SidebarSection::Recent, false);
+        assert!(!is_folded(&p, SidebarSection::Threads));
+        assert!(toggle_fold(&mut p, SidebarSection::Threads));
+        assert!(is_folded(&p, SidebarSection::Threads));
+        set_folded(&mut p, SidebarSection::Threads, false);
         assert!(p.sidebar_folded.is_empty());
         assert_eq!(short_age(5), "now");
         assert_eq!(short_age(7200), "2h");

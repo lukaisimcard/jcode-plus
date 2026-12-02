@@ -1,4 +1,4 @@
-//! Sidebar HISTORY section: the active project's past jcode sessions grouped by day, each
+//! Sidebar THREADS past sessions: the active project's earlier jcode sessions grouped by day, each
 //! expandable to its prompts and final replies. Clicking a session row expands it, the
 //! `Resume` row reopens it in a pane (`Workspace::open_thread`), and prompt / reply rows copy
 //! their full text to the clipboard.
@@ -50,7 +50,7 @@ const MAX_CACHED: usize = 8;
 /// Recheck an expanded session's files at most this often.
 const RECHECK: Duration = Duration::from_secs(4);
 
-/// Sidebar HISTORY clicks.
+/// Past-session row clicks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HistoryHit {
     /// Expand / collapse a session's prompts.
@@ -82,7 +82,7 @@ pub struct SessionRow {
     pub updated: u64,
 }
 
-/// HISTORY section UI state, owned by the sidebar.
+/// Past-session UI state, owned by the sidebar.
 #[derive(Clone, Debug, Default)]
 pub struct HistoryUi {
     pub expanded: Option<String>,
@@ -440,10 +440,12 @@ fn push(text: &mut Vec<OverlayTextLine>, x: f32, y: f32, s: String, fg: Rgb, bg:
     text.push(OverlayTextLine { x: x.round(), y: y.round(), text: s, fg, bg });
 }
 
-/// Draw the HISTORY body. Returns the new `cur_y`.
+/// Draw the past-session rows of the THREADS section, skipping sessions in `open` (already
+/// listed as open tabs). Returns the new `cur_y`.
 #[allow(clippy::too_many_arguments)]
 pub fn build_section(
     ui: &HistoryUi,
+    open: &[String],
     m: &SectionMetrics,
     mut cur_y: f32,
     now_secs: u64,
@@ -470,7 +472,7 @@ pub fn build_section(
     }
 
     let mut bucket = "";
-    for row in &ui.rows {
+    for row in ui.rows.iter().filter(|r| !open.contains(&r.id)) {
         let b = if row.updated > 0 { day_bucket(now_secs, row.updated) } else { "" };
         if b != bucket && !b.is_empty() {
             bucket = b;

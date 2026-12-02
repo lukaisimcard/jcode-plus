@@ -1,5 +1,6 @@
-//! Collapsible, resizable left studio sidebar: projects, open threads, recent jcode sessions,
-//! and quick views. Narrow widths render a slim icon rail (see `sidebar_geom`).
+//! Collapsible, resizable left studio sidebar: running agents, projects, one thread list (open
+//! tabs, then the active project's past jcode sessions), usage, and quick views. Narrow widths
+//! render a slim icon rail (see `sidebar_geom`).
 
 use std::path::PathBuf;
 
@@ -17,8 +18,6 @@ use crate::workspace::theme::StudioPalette;
 use crate::workspace::threads;
 use crate::workspace::usage;
 
-/// Max RECENT thread rows.
-const RECENT_ROWS: usize = 6;
 /// Content below this many pixels past the scroll viewport top is not laid out at all.
 const VIRTUAL_H: f32 = 12_000.0;
 /// Wheel notch = this many sidebar rows.
@@ -43,11 +42,9 @@ pub struct SidebarTabItem<'a> {
 pub enum SidebarHit {
     NewSession,
     SelectTab(usize),
-    ResumeSession(String),
     OpenView(InfoKind),
     SplitRight,
     SplitDown,
-    CycleTheme,
     Project(ProjectHit),
     /// Fold/unfold a section header.
     ToggleSection(SidebarSection),
@@ -63,7 +60,7 @@ pub enum SidebarHit {
     StopAgent(PaneId),
     /// ACTIVE row button: continue a stopped turn.
     ResumeAgent(PaneId),
-    /// HISTORY section row (expand, resume, copy, show all).
+    /// THREADS past-session row (expand, resume, copy, show all).
     History(HistoryHit),
 }
 
@@ -75,7 +72,7 @@ pub struct SidebarOpts {
     /// Highlight the right-edge resize hairline.
     pub edge_active: bool,
     pub hover: Option<(f32, f32)>,
-    /// Unix seconds, for RECENT ages.
+    /// Unix seconds, for session ages.
     pub now_secs: u64,
 }
 
@@ -92,27 +89,19 @@ struct HitZone {
 }
 
 #[derive(Clone, Debug)]
-struct RecentRow {
-    id: String,
-    label: String,
-    updated: u64,
-}
-
-#[derive(Clone, Debug)]
 pub struct SidebarLayout {
     pub bounds: PaneRect,
     zones: Vec<HitZone>,
     /// Window wake handle for background results (set by `sync_projects_view`).
     pub wake: Option<EventProxy>,
-    /// RECENT rows for the active project, rebuilt only when the project or the thread index
-    /// generation changes.
-    recent_rows: Vec<RecentRow>,
+    /// Past-session rows are rebuilt only when the project or the thread index generation
+    /// changes.
     recent_dirty: bool,
     /// `threads::generation()` the rows were built from.
     recent_gen: u64,
     /// PROJECTS section snapshot, set by `Workspace::sync_projects_view` each frame.
     pub projects: Option<ProjectsView>,
-    /// Active project: RECENT only lists sessions that ran in this folder.
+    /// Active project: past sessions are only listed when they ran in this folder.
     project_filter: Option<PathBuf>,
     /// USAGE snapshot, set by the workspace each frame (None hides the section).
     pub usage: Option<usage::Snapshot>,
@@ -121,8 +110,11 @@ pub struct SidebarLayout {
     usage_gen: u64,
     /// ACTIVE section rows, set by the workspace each frame (empty hides the section).
     pub agents: Vec<ActiveAgent>,
-    /// HISTORY section state (rows rebuilt with RECENT).
+    /// Past sessions under the open tabs in THREADS.
     pub history: HistoryUi,
+    /// Session ids already open in a pane (set by the workspace each frame); their past-session
+    /// rows are hidden so a thread is listed once.
+    pub open_sessions: Vec<String>,
     /// Vertical scroll offset of the section list (px, clamped to the overflow).
     scroll: f32,
     /// Height of the scrollable section content laid out last frame.
@@ -139,7 +131,6 @@ impl Default for SidebarLayout {
             bounds: PaneRect::new(0.0, 0.0, 0.0, 0.0),
             zones: Vec::new(),
             wake: None,
-            recent_rows: Vec::new(),
             recent_dirty: true,
             recent_gen: 0,
             projects: None,
@@ -149,6 +140,7 @@ impl Default for SidebarLayout {
             usage_gen: u64::MAX,
             agents: Vec::new(),
             history: HistoryUi::default(),
+            open_sessions: Vec::new(),
             scroll: 0.0,
             content_h: 0.0,
             view_h: 0.0,
@@ -162,11 +154,9 @@ fn section_icon(s: SidebarSection) -> Icon {
     match s {
         SidebarSection::Projects => Icon::Project,
         SidebarSection::Threads => Icon::Thread,
-        SidebarSection::Recent => Icon::Recent,
         SidebarSection::Usage => Icon::Tokens,
         SidebarSection::Views => Icon::Views,
         SidebarSection::Active => Icon::Running,
-        SidebarSection::History => Icon::Sessions,
     }
 }
 
@@ -258,15 +248,15 @@ impl SidebarLayout {
         changed
     }
 
-    /// Group RECENT sessions under the active project folder.
+    /// Group past sessions under the active project folder.
     pub fn set_project_filter(&mut self, dir: Option<PathBuf>) {
         self.project_filter = dir;
         self.recent_dirty = true;
     }
 
-    /// Rebuild RECENT rows from the shared thread index (no IO: `index()` clones an `Arc` and
-    /// kicks a background rescan when stale; the scan bumps `generation()` and wakes us).
-    fn rebuild_recent_if_dirty(&mut self) {
+    /// Rebuild past-session rows from the shared thread index (no IO: `index()` clones an `Arc`
+    /// and kicks a background rescan when stale; the scan bumps `generation()` and wakes us).
+    fn rebuild_history_if_dirty(&mut self) {
         let index = threads::index();
         let generation = threads::generation();
         if !std::mem::take(&mut self.recent_dirty)
@@ -277,23 +267,6 @@ impl SidebarLayout {
         }
         self.history.rebuild(&index, self.project_filter.as_deref());
         self.recent_gen = generation;
-        let filter = self.project_filter.as_ref().map(|f| projects::path_key(f));
-        self.recent_rows.clear();
-        self.recent_rows.extend(
-            index
-                .iter()
-                .filter(|t| match (&filter, &t.working_dir) {
-                    (Some(f), Some(w)) => projects::path_key(w) == *f,
-                    (Some(_), None) => false,
-                    (None, _) => true,
-                })
-                .take(RECENT_ROWS)
-                .map(|t| {
-                    let label = if t.summary.is_empty() { &t.raw_title } else { &t.summary };
-                    let label = if label.is_empty() { &t.id } else { label };
-                    RecentRow { id: t.id.clone(), label: label.clone(), updated: t.updated }
-                }),
-        );
     }
 
     /// Foldable section header; advances `cur_y` and returns whether the body is open.
@@ -344,7 +317,6 @@ impl SidebarLayout {
         cell_w: f32,
         cell_h: f32,
         tabs: &[SidebarTabItem<'_>],
-        theme_name: &str,
         opts: &SidebarOpts,
         pal: &StudioPalette,
         rects: &mut Vec<OverlayRect>,
@@ -459,12 +431,12 @@ impl SidebarLayout {
             cur_y += cta_h + 10.0;
         }
 
-        // Scrollable section list between the pinned CTA and the pinned footer. Sections are
-        // laid out in content space (as if scroll were 0, with no height limit), then shifted
-        // by the scroll offset and clipped to the viewport; hit zones follow the same mapping.
-        let footer_r = PaneRect::new(pad_x, (ay + ah - row_h - 6.0).round(), inner_w, row_h);
+        // Scrollable section list below the pinned CTA (theme lives in the status bar and
+        // Settings, so there is no footer). Sections are laid out in content space (as if
+        // scroll were 0, with no height limit), then shifted by the scroll offset and clipped
+        // to the viewport; hit zones follow the same mapping.
         let view_top = cur_y;
-        let view_bottom = (footer_r.y - 6.0).round().max(view_top);
+        let view_bottom = (ay + ah - 8.0).round().max(view_top);
         let view = PaneRect::new(ax, view_top, (aw - 1.0).max(0.0), view_bottom - view_top);
         let (r0, t0, z0) = (rects.len(), text.len(), self.zones.len());
         self.view_h = view.height;
@@ -536,7 +508,9 @@ impl SidebarLayout {
             }
         }
 
-        // Section 1: THREADS (open tabs).
+        // Section 1: THREADS, one list: open tabs, then the active project's past sessions
+        // (grouped by day, expandable to prompts / replies) that are not open in a pane.
+        self.rebuild_history_if_dirty();
         if cur_y + cell_h + 4.0 < limit_y {
             let open = self.header(
                 SidebarSection::Threads, opts, pad_x, inner_w, &mut cur_y, cell_w, cell_h, pal,
@@ -591,91 +565,33 @@ impl SidebarLayout {
                     self.zones.push(HitZone { rect: r, hit: SidebarHit::SelectTab(tab.index) });
                     cur_y += row_h + 2.0;
                 }
-                cur_y += SECTION_GAP;
-            } else {
-                cur_y += FOLDED_GAP;
-            }
-        }
-
-        // Section 2: RECENT sessions for the active project.
-        self.rebuild_recent_if_dirty();
-        if !self.recent_rows.is_empty() && cur_y + cell_h + 4.0 < limit_y {
-            let open = self.header(
-                SidebarSection::Recent, opts, pad_x, inner_w, &mut cur_y, cell_w, cell_h, pal,
-                rects, text,
-            );
-            if open {
-                let rows = std::mem::take(&mut self.recent_rows);
-                for row in &rows {
-                    if cur_y + row_h >= limit_y {
-                        break;
+                if !self.history.rows.is_empty() {
+                    if !tabs.is_empty() {
+                        cur_y += 4.0;
                     }
-                    let r = PaneRect::new(pad_x, cur_y, inner_w, row_h);
-                    let hovered = is_hover(opts.hover, r);
-                    let bg = if hovered { hover_bg } else { pal.sidebar_bg };
-                    if hovered {
-                        chrome::rounded_rect(rects, r, bg);
-                    }
-                    let age = if row.updated > 0 {
-                        sidebar_geom::short_age(opts.now_secs.saturating_sub(row.updated))
-                    } else {
-                        String::new()
+                    let metrics = SectionMetrics {
+                        pad_x,
+                        inner_w,
+                        row_h,
+                        cell_w,
+                        cell_h,
+                        limit_y,
+                        draw_header: false,
                     };
-                    let (line, rcol) = split_row(&row.label, &age, max_chars);
-                    let ty = text_y(cur_y, row_h);
-                    let fg = if hovered { pal.text_primary } else { title_fg(pal) };
-                    text.push(OverlayTextLine { x: (r.x + 8.0).round(), y: ty, text: line, fg, bg });
-                    if let Some(col) = rcol {
-                        text.push(OverlayTextLine {
-                            x: (r.x + 8.0 + text_px(col, cell_w)).round(),
-                            y: ty,
-                            text: age,
-                            fg: pal.text_faint(),
-                            bg,
-                        });
-                    }
-                    self.zones.push(HitZone {
-                        rect: r,
-                        hit: SidebarHit::ResumeSession(row.id.clone()),
-                    });
-                    cur_y += row_h + 2.0;
+                    let mut zones = Vec::new();
+                    cur_y = history::build_section(
+                        &self.history, &self.open_sessions, &metrics, cur_y, opts.now_secs,
+                        opts.hover, self.wake.as_ref(), pal, rects, text, &mut zones,
+                    );
+                    self.zones.extend(zones.into_iter().map(|(rect, hit)| HitZone { rect, hit }));
                 }
-                self.recent_rows = rows;
                 cur_y += SECTION_GAP;
             } else {
                 cur_y += FOLDED_GAP;
             }
         }
 
-        // Section: HISTORY (past sessions of the active project, expandable to prompts).
-        if !self.history.rows.is_empty() && cur_y + cell_h + 4.0 < limit_y {
-            let open = self.header(
-                SidebarSection::History, opts, pad_x, inner_w, &mut cur_y, cell_w, cell_h, pal,
-                rects, text,
-            );
-            if open {
-                let metrics = SectionMetrics {
-                    pad_x,
-                    inner_w,
-                    row_h,
-                    cell_w,
-                    cell_h,
-                    limit_y,
-                    draw_header: false,
-                };
-                let mut zones = Vec::new();
-                cur_y = history::build_section(
-                    &self.history, &metrics, cur_y, opts.now_secs, opts.hover, self.wake.as_ref(),
-                    pal, rects, text, &mut zones,
-                );
-                self.zones.extend(zones.into_iter().map(|(rect, hit)| HitZone { rect, hit }));
-                cur_y += SECTION_GAP;
-            } else {
-                cur_y += FOLDED_GAP;
-            }
-        }
-
-        // Section 3: USAGE (subscription limits per account, with reset countdowns).
+        // Section 2: USAGE (subscription limits per account, with reset countdowns).
         if self.usage.is_some() && cur_y + cell_h + 4.0 < limit_y {
             let open = self.header(
                 SidebarSection::Usage, opts, pad_x, inner_w, &mut cur_y, cell_w, cell_h, pal,
@@ -689,7 +605,7 @@ impl SidebarLayout {
             }
         }
 
-        // Section 4: VIEWS (compact flat list).
+        // Section 3: VIEWS (compact flat list).
         if cur_y + cell_h + 4.0 < limit_y {
             let open = self.header(
                 SidebarSection::Views, opts, pad_x, inner_w, &mut cur_y, cell_w, cell_h, pal,
@@ -771,30 +687,13 @@ impl SidebarLayout {
             chrome::rounded_rect_r(rects, PaneRect::new(x, top, w, h), pal.text_muted, alpha, 1);
         }
 
-        // Bottom theme selector line pinned at the footer.
-        if st.bubbles {
-            // Frutiger style hook: a few soft bubbles above the footer.
-            let by = footer_r.y - 14.0;
+        // Frutiger style hook: a few soft bubbles in the free space under the list.
+        if st.bubbles && self.content_h - scroll < self.view_h - 36.0 {
+            let by = (ay + ah - 22.0).round();
             for (dx, dy, d, c) in [(0.70, 0.0, 14.0, st.glow), (0.84, -9.0, 9.0, st.primary_top), (0.93, 2.0, 6.0, st.glow)] {
-                chrome::bubble(rects, footer_r.x + footer_r.width * dx, by + dy, d, c, 0.55);
+                chrome::bubble(rects, pad_x + inner_w * dx, by + dy, d, c, 0.55);
             }
         }
-        rects.push(OverlayRect {
-            x: footer_r.x,
-            y: footer_r.y,
-            width: footer_r.width,
-            height: 1.0,
-            color: pal.border,
-            alpha: 1.0,
-        });
-        text.push(OverlayTextLine {
-            x: (footer_r.x + 4.0).round(),
-            y: (footer_r.y + (row_h - cell_h) * 0.5).round().max(footer_r.y + 2.0),
-            text: icons::labeled(Icon::Theme.prefix(), &format!("Theme: {theme_name}"), max_chars),
-            fg: pal.text_muted,
-            bg: pal.sidebar_bg,
-        });
-        self.zones.push(HitZone { rect: footer_r, hit: SidebarHit::CycleTheme });
     }
 
     /// USAGE body: account headers, limit rows with a fill bar and reset countdown, and a
@@ -1045,7 +944,7 @@ mod tests {
             pane_count: 2,
         }];
         let (mut rects, mut text) = (Vec::new(), Vec::new());
-        sb.build(PaneRect::new(0.0, 30.0, w, 700.0), 8.0, 16.0, &tabs, "T3", opts, &pal, &mut rects, &mut text);
+        sb.build(PaneRect::new(0.0, 30.0, w, 700.0), 8.0, 16.0, &tabs, opts, &pal, &mut rects, &mut text);
         (sb, text)
     }
 
@@ -1071,7 +970,8 @@ mod tests {
         let hdr = sb.zones.iter().find(|z| z.hit == SidebarHit::ToggleSection(SidebarSection::Views)).unwrap();
         let (cx, cy) = (hdr.rect.x + 4.0, hdr.rect.y + 4.0);
         assert_eq!(sb.hit_test(cx, cy), Some(SidebarHit::ToggleSection(SidebarSection::Views)));
-        opts.folded[3] = true;
+        let views = SidebarSection::ALL.iter().position(|s| *s == SidebarSection::Views).unwrap();
+        opts.folded[views] = true;
         let (_, text) = build(220.0, &opts);
         assert!(!text.iter().any(|l| l.text.ends_with(" Settings")));
         assert!(text.iter().any(|l| l.text.ends_with("VIEWS")));
@@ -1154,7 +1054,7 @@ mod tests {
         });
         let opts = SidebarOpts { now_secs: 3600, ..Default::default() };
         let (mut rects, mut text) = (Vec::new(), Vec::new());
-        sb.build(PaneRect::new(0.0, 0.0, 320.0, 1200.0), 8.0, 16.0, &[], "T3", &opts, &pal, &mut rects, &mut text);
+        sb.build(PaneRect::new(0.0, 0.0, 320.0, 1200.0), 8.0, 16.0, &[], &opts, &pal, &mut rects, &mut text);
         let has = |s: &str| text.iter().any(|l| l.text.contains(s));
         assert!(has("USAGE"));
         assert!(has("OpenAI - fox") && has("plus"));
@@ -1186,7 +1086,7 @@ mod tests {
             .collect();
         let opts = SidebarOpts { hover, ..Default::default() };
         let (mut rects, mut text) = (Vec::new(), Vec::new());
-        sb.build(PaneRect::new(0.0, 30.0, 240.0, h), 8.0, 16.0, &tabs, "T3", &opts, &pal, &mut rects, &mut text);
+        sb.build(PaneRect::new(0.0, 30.0, 240.0, h), 8.0, 16.0, &tabs, &opts, &pal, &mut rects, &mut text);
         (rects, text)
     }
 
@@ -1246,21 +1146,22 @@ mod tests {
         sb.scroll_by(57.0);
         let (rects, text) = build_tabs(&mut sb, 40, 500.0, Some((100.0, 300.0)));
         let cta = sb.zones.iter().find(|z| z.hit == SidebarHit::NewSession).unwrap().rect;
-        let footer = sb.zones.iter().find(|z| z.hit == SidebarHit::CycleTheme).unwrap().rect;
+        let bottom = 30.0 + 500.0 - 8.0;
         for z in &sb.zones {
-            if matches!(z.hit, SidebarHit::NewSession | SidebarHit::ToggleCollapse | SidebarHit::CycleTheme) {
+            if matches!(z.hit, SidebarHit::NewSession | SidebarHit::ToggleCollapse) {
                 continue;
             }
             assert!(z.rect.y >= cta.y + cta.height, "{:?}", z.hit);
-            assert!(z.rect.y + z.rect.height <= footer.y, "{:?}", z.hit);
+            assert!(z.rect.y + z.rect.height <= bottom, "{:?}", z.hit);
         }
         for l in &text {
             if l.text.contains("thread") {
-                assert!(l.y >= cta.y + cta.height && l.y + 16.0 <= footer.y, "{}", l.text);
+                assert!(l.y >= cta.y + cta.height && l.y + 16.0 <= bottom, "{}", l.text);
             }
         }
         assert!(text.iter().any(|l| l.text.ends_with("New Thread")));
-        assert!(text.iter().any(|l| l.text.contains("Theme: T3")));
+        // Theme lives in the status bar / Settings only: no duplicate sidebar footer.
+        assert!(!text.iter().any(|l| l.text.contains("Theme:")));
         // Slim scrollbar thumb at the right edge.
         assert!(rects.iter().any(|r| r.width == 3.0 && r.x > 220.0));
     }
@@ -1274,6 +1175,42 @@ mod tests {
         assert!(!sb.wheel(MouseScrollDelta::LineDelta(0.0, -3.0)));
         assert_eq!(sb.scroll(), 0.0);
         assert!(!rects.iter().any(|r| r.width == 3.0 && r.x > 220.0));
+    }
+
+    #[test]
+    fn threads_is_one_list_of_open_tabs_then_past_sessions() {
+        use crate::workspace::history::{HistoryHit, SessionRow};
+        let mut sb = fresh();
+        let now = 10 * 86_400;
+        sb.history.rows = vec![
+            SessionRow { id: "s_open".into(), title: "already open session".into(), updated: now - 60 },
+            SessionRow { id: "s_past".into(), title: "past session".into(), updated: now - 120 },
+        ];
+        sb.open_sessions = vec!["s_open".into()];
+        let pal = StudioProfile::default().palette();
+        let tabs = [SidebarTabItem { index: 0, title: "open tab", active: true, has_unread: false, pane_count: 1 }];
+        let opts = SidebarOpts { now_secs: now, ..Default::default() };
+        let (mut rects, mut text) = (Vec::new(), Vec::new());
+        sb.build(PaneRect::new(0.0, 0.0, 300.0, 900.0), 8.0, 16.0, &tabs, &opts, &pal, &mut rects, &mut text);
+        let y_of = |s: &str| text.iter().find(|l| l.text.contains(s)).map(|l| l.y);
+        // Only one session list header: no RECENT / HISTORY duplicates.
+        for gone in ["RECENT", "HISTORY"] {
+            assert!(y_of(gone).is_none(), "{gone}");
+        }
+        let (hdr, tab, past) = (y_of("THREADS").unwrap(), y_of("open tab").unwrap(), y_of("past session").unwrap());
+        assert!(hdr < tab && tab < past);
+        // A session open in a pane is listed once (as its tab), not again as a past session.
+        assert!(y_of("already open").is_none());
+        assert!(sb.zones.iter().any(|z| z.hit == SidebarHit::History(HistoryHit::Toggle("s_past".into()))));
+        // Past sessions come before the next section.
+        assert!(past < y_of("VIEWS").unwrap());
+        // Folding THREADS hides both tabs and past sessions.
+        let mut opts = opts;
+        let i = SidebarSection::ALL.iter().position(|s| *s == SidebarSection::Threads).unwrap();
+        opts.folded[i] = true;
+        let (mut rects, mut text) = (Vec::new(), Vec::new());
+        sb.build(PaneRect::new(0.0, 0.0, 300.0, 900.0), 8.0, 16.0, &tabs, &opts, &pal, &mut rects, &mut text);
+        assert!(!text.iter().any(|l| l.text.contains("open tab") || l.text.contains("past session")));
     }
 
     #[test]
