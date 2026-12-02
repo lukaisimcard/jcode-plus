@@ -41,7 +41,7 @@ use crate::workspace::stop_queue::enter_bytes;
 use crate::workspace::theme::StudioPalette;
 use crate::workspace::ext_views::{screen_usage, Meter};
 use crate::workspace::harness_panel::{self, MIN_MAIN_COLS, PANEL_COLS};
-use crate::workspace::{session_store, threads, usage, PaneKind, Workspace, WorkspaceInputResult};
+use crate::workspace::{session_store, usage, PaneKind, Workspace, WorkspaceInputResult};
 
 /// Watcher poll interval (stat only; reads happen on change).
 const POLL: Duration = Duration::from_millis(250);
@@ -755,6 +755,12 @@ pub struct PaneHarness {
     last_len: usize,
     /// Visible timeline lines in the last frame (page size).
     page: usize,
+    /// Details panel scroll offset in px.
+    panel_scroll: f32,
+    /// Pane was wide enough for the details panel last frame.
+    wide: bool,
+    /// Last `used/budget` read from jcode's status line, and when.
+    meter: Option<(Instant, Option<(u64, u64)>)>,
 }
 
 #[derive(Default)]
@@ -766,14 +772,22 @@ pub struct HarnessUi {
     hits: Vec<(PaneRect, PaneId, Hit)>,
     /// Pane rects drawn in harness view last frame (mouse routing).
     rects: Vec<(PaneId, PaneRect)>,
+    /// Details panel rects of the last frame (wheel routing).
+    panels: Vec<(PaneId, PaneRect)>,
+    /// User closed the details panel (panes wide enough to show it by default).
+    panel_off: bool,
+    /// User opened the details panel on a pane too narrow to show it by default.
+    panel_peek: bool,
+    /// Usage limit rows for the panel, keyed by the usage snapshot generation.
+    usage_rows: (u64, Vec<usage::Row>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Hit {
-    Terminal,
     Send,
     Stop,
     Composer,
+    Details,
 }
 
 /// Bytes that put `text` in jcode's prompt and submit it. Newlines are kept inside a
@@ -799,7 +813,7 @@ pub fn submit_bytes(text: &str, mode: TermMode) -> Vec<u8> {
 
 /// Key hints under the composer: as many whole hints as fit in `cols` cells.
 fn composer_hint(cols: usize) -> String {
-    const HINTS: [&str; 5] = ["Enter send", "Shift+Enter newline", "Esc stop", "Ctrl+Shift+H terminal", "PgUp/PgDn scroll"];
+    const HINTS: [&str; 2] = ["Enter send", "Shift+Enter newline"];
     let mut out = String::new();
     for h in HINTS {
         let sep = if out.is_empty() { "" } else { " \u{00b7} " };
@@ -899,6 +913,7 @@ impl Workspace {
     pub(super) fn harness_begin_frame(&mut self) {
         self.harness.hits.clear();
         self.harness.rects.clear();
+        self.harness.panels.clear();
     }
 
     /// Area of a harness pane: the whole card below its header.
@@ -924,10 +939,8 @@ impl Workspace {
         let Some(PaneKind::Terminal(tp)) = self.panes.get(&id).map(|p| &p.kind) else { return };
         let busy = self.panes.get(&id).is_some_and(|p| p.is_busy());
         let wake = tp.event_proxy.clone();
-        let pane_title = self.panes.get(&id).map(|p| p.title.clone()).unwrap_or_default();
         let session = session_store::pane_session(id);
         let tl = session.as_deref().and_then(|s| timeline(s, Some(&wake)));
-        let thread_title = session.as_deref().and_then(threads::thread).map(|t| t.summary).filter(|s| !s.is_empty());
         self.harness.rects.push((id, r));
 
         let bg = pal.pane_bg;
@@ -941,21 +954,28 @@ impl Workspace {
             overlay.text.push(OverlayTextLine { x: x.round(), y, text: s, fg, bg });
         };
 
-        // --- Top bar: title, model, status, Terminal switch.
+        // --- Top bar: turn status (left) and the Details toggle (right). Title and model live
+        // in the breadcrumb and the panel; the status bar pill switches to the terminal.
         let bar_h = (ch + 14.0).round();
         chrome::fill(&mut overlay.rects, PaneRect::new(r.x, r.y + bar_h - 1.0, r.width, 1.0), pal.border);
         let ty = text_y(r.y, bar_h - 1.0);
         let mut right = r.x + r.width - 8.0;
-        let btn_label = "\u{276f} Terminal".to_string();
-        let bw = text_px(icons::cells(&btn_label), cw) + 14.0;
-        if right - bw > r.x + 80.0 {
-            right -= bw;
-            let br = PaneRect::new(right, r.y + 4.0, bw, bar_h - 9.0);
+        // Details panel: shown by default when the pane is wide enough, on request otherwise.
+        let wide = r.width >= text_px(MIN_MAIN_COLS + PANEL_COLS, cw) + 60.0;
+        let show_panel = if wide { !self.harness.panel_off } else { self.harness.panel_peek };
+        self.harness.panes.entry(id).or_default().wide = wide;
+        let dlabel = "\u{25e7} Details".to_string();
+        let dw = text_px(icons::cells(&dlabel), cw) + 14.0;
+        if right - dw > r.x + 40.0 {
+            right -= dw;
+            let br = PaneRect::new(right, r.y + 4.0, dw, bar_h - 9.0);
             let hov = is_hover(hover, br);
-            let fill = if hov { pal.hover_on(surface) } else { surface };
+            let base = if show_panel { mix(surface, pal.accent, 0.18) } else { surface };
+            let fill = if hov { pal.hover_on(base) } else { base };
             chrome::rounded_rect_r(&mut overlay.rects, br, fill, 1.0, 3);
-            push(overlay, br.x + 7.0, ty, btn_label, if hov { pal.text_primary } else { pal.text_muted }, fill);
-            self.harness.hits.push((br, id, Hit::Terminal));
+            let fg = if show_panel || hov { pal.text_primary } else { pal.text_muted };
+            push(overlay, br.x + 7.0, ty, dlabel, fg, fill);
+            self.harness.hits.push((br, id, Hit::Details));
             right -= 10.0;
         }
         let running_tool = tl.as_ref().and_then(|t| match t.items.last() {
@@ -970,24 +990,54 @@ impl Workspace {
         } else {
             ("\u{25cb} Ready".to_string(), faint)
         };
-        let sw = text_px(icons::cells(&status), cw);
-        if right - sw > r.x + 60.0 {
-            right -= sw;
-            push(overlay, right, ty, status, status_fg, bg);
-            right -= 12.0;
-        }
-        let title = thread_title.or_else(|| tl.as_ref().and_then(|t| t.title.clone())).unwrap_or(pane_title);
-        let model = tl.as_ref().and_then(|t| t.model.clone());
-        let room = ((right - r.x - 14.0) / cw).floor().max(0.0) as usize;
+        let room = ((right - r.x - 12.0) / cw).floor().max(0.0) as usize;
         if room > 4 {
-            let t = icons::clip_cells(&title, room);
-            let tw = icons::cells(&t);
-            push(overlay, r.x + 12.0, ty, t, pal.text_primary, bg);
-            if let Some(m) = model.filter(|_| room > tw + 6) {
-                let m = icons::clip_cells(&m, room - tw - 3);
-                push(overlay, r.x + 12.0 + text_px(tw + 2, cw), ty, m, faint, bg);
-            }
+            push(overlay, r.x + 12.0, ty, icons::clip_cells(&status, room), status_fg, bg);
         }
+
+        // --- Details panel (right). The timeline and composer use what is left.
+        let r = if show_panel {
+            let full = text_px(PANEL_COLS, cw) + 28.0;
+            let pw = if wide { full } else { full.min((r.width * 0.6).round()) };
+            let prect = PaneRect::new(r.x + r.width - pw, r.y + bar_h, pw, (r.height - bar_h).max(1.0));
+            let session_s = session.as_deref();
+            let details = harness_panel::details(id, session_s, session_store::launch_cwd(id), self.project_dir(), &wake);
+            let usnap = usage::snapshot(Some(&wake));
+            if self.harness.usage_rows.0 != usnap.generation || usnap.generation == 0 {
+                self.harness.usage_rows = (usnap.generation, usnap.report.as_deref().map(usage::rows).unwrap_or_default());
+            }
+            let queue = harness_panel::QueueInfo {
+                busy: tp.stopq.busy,
+                queued: tp.stopq.queued,
+                paused: tp.stopq.paused,
+                stopping: tp.stopq.stopping,
+                elapsed: tp.stopq.elapsed.clone(),
+                pending: self.harness.panes.get(&id).and_then(|u| u.pending.as_ref()).map(|(p, _)| p.clone()),
+            };
+            let ui = self.harness.panes.entry(id).or_default();
+            if ui.meter.is_none_or(|(t, _)| t.elapsed() >= METER_EVERY) {
+                if let Some(v) = tp.terminal.try_lock_unfair().map(|t| screen_usage(&t)) {
+                    ui.meter = Some((Instant::now(), v));
+                }
+            }
+            let meter = ui.meter.and_then(|(_, m)| m).map(|(used, budget)| Meter { used, budget, live: true });
+            let now = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            let rows = harness_panel::panel_rows(&harness_panel::PanelInput {
+                has_session: session.is_some(),
+                meter,
+                details: Some(&details),
+                usage: Some(&usnap),
+                usage_rows: &self.harness.usage_rows.1,
+                queue,
+                now,
+            });
+            let ui = self.harness.panes.entry(id).or_default();
+            harness_panel::draw(&rows, prect, &mut ui.panel_scroll, cw, ch, pal, overlay);
+            self.harness.panels.push((id, prect));
+            PaneRect::new(r.x, r.y, (r.width - pw).max(1.0), r.height)
+        } else {
+            r
+        };
 
         // --- Composer (bottom).
         let ui = self.harness.panes.entry(id).or_default();
@@ -1177,12 +1227,6 @@ impl Workspace {
     fn harness_submit(&mut self, id: PaneId) {
         let Some(ui) = self.harness.panes.get_mut(&id) else { return };
         let text = ui.draft.trim().to_string();
-    /// Details panel scroll offset in px.
-    panel_scroll: f32,
-    /// Pane was wide enough for the details panel last frame.
-    wide: bool,
-    /// Last `used/budget` read from jcode's status line, and when.
-    meter: Option<(Instant, Option<(u64, u64)>)>,
         if text.is_empty() {
             return;
         }
@@ -1194,14 +1238,6 @@ impl Workspace {
             ui.draft.clear();
             ui.scroll = 0;
             ui.pending = Some((text, Instant::now()));
-    /// Details panel rects of the last frame (wheel routing).
-    panels: Vec<(PaneId, PaneRect)>,
-    /// User closed the details panel (panes wide enough to show it by default).
-    panel_off: bool,
-    /// User opened the details panel on a pane too narrow to show it by default.
-    panel_peek: bool,
-    /// Usage limit rows for the panel, keyed by the usage snapshot generation.
-    usage_rows: (u64, Vec<usage::Row>),
         }
     }
 
@@ -1210,7 +1246,6 @@ impl Workspace {
             for c in s.chars() {
                 if ui.draft.len() >= MAX_DRAFT {
                     break;
-    Details,
                 }
                 match c {
                     '\r' => {},
@@ -1303,10 +1338,17 @@ impl Workspace {
         self.clear_active_unread();
         let hit = self.harness.hits.iter().find(|(r, hid, _)| *hid == id && r.contains(px, py)).map(|(_, _, h)| *h);
         match hit {
-            Some(Hit::Terminal) => {
-                self.set_harness(id, false);
-            },
             Some(Hit::Send) => self.harness_submit(id),
+            Some(Hit::Details) => {
+                let wide = self.harness.panes.get(&id).is_some_and(|u| u.wide);
+                if wide {
+                    self.harness.panel_off = !self.harness.panel_off;
+                } else {
+                    self.harness.panel_peek = !self.harness.panel_peek;
+                }
+                harness_panel::refresh_soon(id);
+                self.hover_dirty = true;
+            },
             Some(Hit::Stop) => {
                 self.stopq_stop(id);
             },
@@ -1329,6 +1371,16 @@ impl Workspace {
     /// Wheel over a harness pane scrolls its timeline.
     pub(super) fn harness_wheel(&mut self, delta: MouseScrollDelta) -> bool {
         let Some((x, y)) = self.hover_pos else { return false };
+        if let Some(&(id, _)) = self.harness.panels.iter().find(|(_, r)| r.contains(x, y)) {
+            let px = match delta {
+                MouseScrollDelta::LineDelta(_, dy) => dy * 3.0 * (self.ui_cell.1 + 4.0).max(8.0),
+                MouseScrollDelta::PixelDelta(p) => p.y as f32,
+            };
+            if let Some(ui) = self.harness.panes.get_mut(&id) {
+                ui.panel_scroll = (ui.panel_scroll - px).max(0.0);
+            }
+            return true;
+        }
         let Some(&(id, _)) = self.harness.rects.iter().find(|(_, r)| r.contains(x, y)) else { return false };
         let lines = match delta {
             MouseScrollDelta::LineDelta(_, dy) => (dy * 3.0).round() as isize,
@@ -1336,7 +1388,6 @@ impl Workspace {
         };
         if let Some(ui) = self.harness.panes.get_mut(&id) {
             ui.scroll = (ui.scroll as isize + lines).max(0) as usize;
-        self.harness.panels.clear();
         }
         true
     }
@@ -1394,24 +1445,6 @@ mod tests {
             Item::Tool { name: "grep".into(), detail: "foo".into(), state: ToolState::Running },
         ]);
     }
-            right -= 6.0;
-        }
-        // Details panel: shown by default when the pane is wide enough, on request otherwise.
-        let wide = r.width >= text_px(MIN_MAIN_COLS + PANEL_COLS, cw) + 60.0;
-        let show_panel = if wide { !self.harness.panel_off } else { self.harness.panel_peek };
-        self.harness.panes.entry(id).or_default().wide = wide;
-        let dlabel = "\u{25e7} Details".to_string();
-        let dw = text_px(icons::cells(&dlabel), cw) + 14.0;
-        if right - dw > r.x + 80.0 {
-            right -= dw;
-            let br = PaneRect::new(right, r.y + 4.0, dw, bar_h - 9.0);
-            let hov = is_hover(hover, br);
-            let base = if show_panel { mix(surface, pal.accent, 0.18) } else { surface };
-            let fill = if hov { pal.hover_on(base) } else { base };
-            chrome::rounded_rect_r(&mut overlay.rects, br, fill, 1.0, 3);
-            let fg = if show_panel || hov { pal.text_primary } else { pal.text_muted };
-            push(overlay, br.x + 7.0, ty, dlabel, fg, fill);
-            self.harness.hits.push((br, id, Hit::Details));
 
     #[test]
     fn incremental_journal_reads_only_whole_lines() {
@@ -1445,50 +1478,6 @@ mod tests {
         ];
         let l = layout(&items, 40);
         let styles: Vec<Style> = l.iter().map(|l| l.style).collect();
-        // --- Details panel (right). The timeline and composer use what is left.
-        let r = if show_panel {
-            let full = text_px(PANEL_COLS, cw) + 28.0;
-            let pw = if wide { full } else { full.min((r.width * 0.6).round()) };
-            let prect = PaneRect::new(r.x + r.width - pw, r.y + bar_h, pw, (r.height - bar_h).max(1.0));
-            let session_s = session.as_deref();
-            let details = harness_panel::details(id, session_s, session_store::launch_cwd(id), self.project_dir(), &wake);
-            let usnap = usage::snapshot(Some(&wake));
-            if self.harness.usage_rows.0 != usnap.generation || usnap.generation == 0 {
-                self.harness.usage_rows = (usnap.generation, usnap.report.as_deref().map(usage::rows).unwrap_or_default());
-            }
-            let queue = harness_panel::QueueInfo {
-                busy: tp.stopq.busy,
-                queued: tp.stopq.queued,
-                paused: tp.stopq.paused,
-                stopping: tp.stopq.stopping,
-                elapsed: tp.stopq.elapsed.clone(),
-                pending: self.harness.panes.get(&id).and_then(|u| u.pending.as_ref()).map(|(p, _)| p.clone()),
-            };
-            let ui = self.harness.panes.entry(id).or_default();
-            if ui.meter.is_none_or(|(t, _)| t.elapsed() >= METER_EVERY) {
-                if let Some(v) = tp.terminal.try_lock_unfair().map(|t| screen_usage(&t)) {
-                    ui.meter = Some((Instant::now(), v));
-                }
-            }
-            let meter = ui.meter.and_then(|(_, m)| m).map(|(used, budget)| Meter { used, budget, live: true });
-            let now = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-            let rows = harness_panel::panel_rows(&harness_panel::PanelInput {
-                has_session: session.is_some(),
-                meter,
-                details: Some(&details),
-                usage: Some(&usnap),
-                usage_rows: &self.harness.usage_rows.1,
-                queue,
-                now,
-            });
-            let ui = self.harness.panes.entry(id).or_default();
-            harness_panel::draw(&rows, prect, &mut ui.panel_scroll, cw, ch, pal, overlay);
-            self.harness.panels.push((id, prect));
-            PaneRect::new(r.x, r.y, (r.width - pw).max(1.0), r.height)
-        } else {
-            r
-        };
-
         assert_eq!(styles, vec![
             Style::User,
             Style::Blank,
@@ -1519,7 +1508,7 @@ mod tests {
     fn composer_hint_keeps_whole_hints() {
         assert_eq!(composer_hint(12), "Enter send");
         assert_eq!(composer_hint(32), "Enter send \u{00b7} Shift+Enter newline");
-        assert!(composer_hint(200).contains("PgUp/PgDn scroll"));
+        assert_eq!(composer_hint(200), "Enter send \u{00b7} Shift+Enter newline");
         assert_eq!(composer_hint(3), "");
     }
 
@@ -1530,23 +1519,3 @@ mod tests {
         assert_eq!(JcodeView::Harness.next().label(), "Terminal");
     }
 }
-            Some(Hit::Details) => {
-                let wide = self.harness.panes.get(&id).is_some_and(|u| u.wide);
-                if wide {
-                    self.harness.panel_off = !self.harness.panel_off;
-                } else {
-                    self.harness.panel_peek = !self.harness.panel_peek;
-                }
-                harness_panel::refresh_soon(id);
-                self.hover_dirty = true;
-            },
-        if let Some(&(id, _)) = self.harness.panels.iter().find(|(_, r)| r.contains(x, y)) {
-            let px = match delta {
-                MouseScrollDelta::LineDelta(_, dy) => dy * 3.0 * (self.ui_cell.1 + 4.0).max(8.0),
-                MouseScrollDelta::PixelDelta(p) => p.y as f32,
-            };
-            if let Some(ui) = self.harness.panes.get_mut(&id) {
-                ui.panel_scroll = (ui.panel_scroll - px).max(0.0);
-            }
-            return true;
-        }

@@ -1401,15 +1401,15 @@ impl Workspace {
 
                 // Right-aligned subtle icon buttons; background only on hover.
                 let is_term = pane.is_some_and(Pane::is_terminal);
-                let view_sym = if self.harness_on(pane_id) { "\u{276f}" } else { "\u{2630}" };
                 let mut btns = vec![
                     (Icon::Close.glyph(), PaneHeaderAction::Close(pane_id), pal.danger),
                     (Icon::Popout.glyph(), PaneHeaderAction::Detach(pane_id), pal.text_muted),
                     ("\u{2500}", PaneHeaderAction::SplitDown(pane_id), pal.text_muted),
                     ("\u{2502}", PaneHeaderAction::SplitRight(pane_id), pal.text_muted),
                 ];
-                if is_term {
-                    btns.push((view_sym, PaneHeaderAction::ToggleView(pane_id), pal.accent));
+                // Terminal -> harness switch. In harness view the status bar pill is the one switch back.
+                if is_term && !self.harness_on(pane_id) {
+                    btns.push(("\u{2630}", PaneHeaderAction::ToggleView(pane_id), pal.accent));
                 }
                 let mut bx = (hdr_rect.x + hdr_rect.width - 4.0).round();
                 let btn_w = (cw * 2.0).round().max(16.0);
