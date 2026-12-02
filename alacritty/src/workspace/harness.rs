@@ -976,7 +976,14 @@ pub fn layout(items: &[Item], cols: usize, flipped: &HashSet<u64>, live: bool) -
                 let key = fold_key(b'n', i, text);
                 let open = flipped.contains(&key);
                 let room = cols.saturating_sub(icons::cells(label) + 8);
-                let preview = if open { String::new() } else { icons::clip_cells(&one_line(text, 400), room) };
+                let first = one_line(text, 400);
+                let first = first.trim_start_matches(['#', ' ']);
+                // "Background task · Background task ..." reads twice: drop the echoed label.
+                let first = match first.get(..label.len()) {
+                    Some(p) if p.eq_ignore_ascii_case(label) => first[label.len()..].trim_start_matches([' ', ':', '-']),
+                    _ => first,
+                };
+                let preview = if open { String::new() } else { icons::clip_cells(first, room) };
                 out.push(Line {
                     text: preview,
                     label: label.clone(),
@@ -1050,7 +1057,7 @@ pub fn layout(items: &[Item], cols: usize, flipped: &HashSet<u64>, live: bool) -
                         meta.push(fmt_ms(total));
                     }
                     let meta = meta.join(" \u{00b7} ");
-                    let label = format!("{} tool calls  ", tools.len());
+                    let label = format!("{} tool calls", tools.len());
                     let room = cols.saturating_sub(icons::cells(&label) + icons::cells(&meta) + 7);
                     out.push(Line {
                         text: icons::clip_cells(&summary, room),
@@ -1098,7 +1105,7 @@ fn layout_activity(
             let key = fold_key(b't', idx, text);
             let live = live_think == Some(idx);
             let open = live != flipped.contains(&key);
-            let label = "Thinking  ".to_string();
+            let label = "Thinking".to_string();
             let preview = if open {
                 String::new()
             } else {
@@ -1775,11 +1782,11 @@ impl Workspace {
                     chrome::fill(&mut overlay.rects, PaneRect::new(ix + cw * 0.5, row_y - 2.0, 2.0, lh), mix(faint, bg, 0.5));
                     push(overlay, ix + text_px(2, cw), y, l.text.clone(), think_fg, bg);
                 },
-                Style::Notice => push(overlay, col_x + text_px(2, cw), y, l.text.clone(), pal.text_muted, card_bg),
+                Style::Notice => push(overlay, col_x + text_px(3, cw), y, l.text.clone(), pal.text_muted, card_bg),
                 Style::Fold(kind, open) => {
                     let fbg = if card(l.style) { card_bg } else { bg };
                     let chev = if l.key == 0 { " " } else if open { "\u{25be}" } else { "\u{25b8}" };
-                    let (cx, gx) = if card(l.style) { (col_x + text_px(1, cw), col_x + text_px(2, cw)) } else { (ix, ix + text_px(2, cw)) };
+                    let (cx, gx) = if card(l.style) { (col_x + text_px(1, cw), col_x + text_px(3, cw)) } else { (ix, ix + text_px(2, cw)) };
                     push(overlay, cx, y, chev.to_string(), faint, fbg);
                     let (glyph, gfg) = match kind {
                         FoldKind::Thinking => ("\u{2234}", if l.key == 0 { pal.accent } else { think_fg }),
@@ -1791,7 +1798,7 @@ impl Workspace {
                     let label_fg = if matches!(kind, FoldKind::Thinking) { think_fg } else { pal.text_muted };
                     push(overlay, lx, y, l.label.clone(), label_fg, fbg);
                     let sep = if l.text.is_empty() || matches!(kind, FoldKind::Tools(_) | FoldKind::Thinking) { "" } else { "\u{00b7} " };
-                    let tx = lx + text_px(icons::cells(&l.label) + 1, cw);
+                    let tx = lx + text_px(icons::cells(&l.label) + if sep.is_empty() { 2 } else { 1 }, cw);
                     push(overlay, tx, y, format!("{sep}{}", l.text), faint, fbg);
                 },
             }
@@ -1963,7 +1970,8 @@ impl Workspace {
         let Some(&(id, _)) = self.harness.rects.iter().find(|(_, r)| r.contains(px, py)) else { return false };
         self.active_tab_mut().focused_pane = id;
         self.clear_active_unread();
-        let hit = self.harness.hits.iter().find(|(r, hid, _)| *hid == id && r.contains(px, py)).map(|(_, _, h)| *h);
+        // Last pushed wins: buttons and chips are drawn over the composer's own hit rect.
+        let hit = self.harness.hits.iter().rev().find(|(r, hid, _)| *hid == id && r.contains(px, py)).map(|(_, _, h)| *h);
         match hit {
             Some(Hit::Send) => self.harness_submit(id),
             Some(Hit::Details) => {
@@ -2138,7 +2146,7 @@ mod tests {
         let l = layout(&items, 60, &none, false);
         let run = l.iter().find(|l| matches!(l.style, Style::Fold(FoldKind::Tools(_), _))).unwrap();
         assert_eq!(run.style, Style::Fold(FoldKind::Tools(ToolState::Err), false));
-        assert_eq!(run.label, "3 tool calls  ");
+        assert_eq!(run.label, "3 tool calls");
         assert_eq!(run.text, "bash \u{00d7}2 \u{00b7} read");
         assert_eq!(run.meta, "1 failed \u{00b7} 4.5s");
         assert!(!l.iter().any(|l| matches!(l.style, Style::Tool(_))));
