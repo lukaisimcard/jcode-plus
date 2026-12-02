@@ -598,7 +598,7 @@ pub fn next_effort(provider: Option<&str>, current: Option<&str>) -> Option<&'st
 }
 
 /// jcode's `used/budget` indicator anywhere on the visible screen (bottom up).
-fn screen_usage<T>(term: &alacritty_terminal::term::Term<T>) -> Option<(u64, u64)> {
+pub(crate) fn screen_usage<T>(term: &alacritty_terminal::term::Term<T>) -> Option<(u64, u64)> {
     let grid = term.grid();
     let lines = grid.screen_lines();
     let cols = grid.columns();

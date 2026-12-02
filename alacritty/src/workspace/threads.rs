@@ -244,6 +244,20 @@ pub fn pane_thread(pane: PaneId) -> Option<String> {
     state().pane_threads.get(&pane).cloned()
 }
 
+/// Sessions spawned by session `parent` (swarm workers), newest first: (id, name, mtime).
+/// Reads the last scan's metadata only (no IO).
+pub fn children_of(parent: &str) -> Vec<(String, String, u64)> {
+    let st = state();
+    let mut out: Vec<(String, String, u64)> = st
+        .meta
+        .values()
+        .filter(|m| m.parent_id.as_deref() == Some(parent))
+        .map(|m| (m.id.clone(), m.short_name.clone().unwrap_or_else(|| m.title.clone()), m.mtime))
+        .collect();
+    out.sort_by(|a, b| b.2.cmp(&a.2));
+    out
+}
+
 /// Link `pane` to thread `id` (workspace restore resumes it with `--resume`).
 pub fn link_pane(pane: PaneId, id: &str) {
     let mut st = state();

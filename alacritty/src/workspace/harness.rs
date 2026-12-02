@@ -39,7 +39,9 @@ use crate::workspace::icons;
 use crate::workspace::layout::{PaneId, PaneRect};
 use crate::workspace::stop_queue::enter_bytes;
 use crate::workspace::theme::StudioPalette;
-use crate::workspace::{session_store, threads, PaneKind, Workspace, WorkspaceInputResult};
+use crate::workspace::ext_views::{screen_usage, Meter};
+use crate::workspace::harness_panel::{self, MIN_MAIN_COLS, PANEL_COLS};
+use crate::workspace::{session_store, threads, usage, PaneKind, Workspace, WorkspaceInputResult};
 
 /// Watcher poll interval (stat only; reads happen on change).
 const POLL: Duration = Duration::from_millis(250);
@@ -54,6 +56,8 @@ const MAX_DRAFT: usize = 32 * 1024;
 const COMPOSER_MAX_LINES: usize = 8;
 /// Timeline column width cap in cells (T3-style centered reading column).
 const MAX_COLS: usize = 110;
+/// Details panel context meter re-read interval (screen scan of jcode's status line).
+const METER_EVERY: Duration = Duration::from_secs(1);
 
 // ---------------------------------------------------------------------------------------------
 // Settings
@@ -1167,6 +1171,12 @@ impl Workspace {
     fn harness_submit(&mut self, id: PaneId) {
         let Some(ui) = self.harness.panes.get_mut(&id) else { return };
         let text = ui.draft.trim().to_string();
+    /// Details panel scroll offset in px.
+    panel_scroll: f32,
+    /// Pane was wide enough for the details panel last frame.
+    wide: bool,
+    /// Last `used/budget` read from jcode's status line, and when.
+    meter: Option<(Instant, Option<(u64, u64)>)>,
         if text.is_empty() {
             return;
         }
@@ -1178,6 +1188,14 @@ impl Workspace {
             ui.draft.clear();
             ui.scroll = 0;
             ui.pending = Some((text, Instant::now()));
+    /// Details panel rects of the last frame (wheel routing).
+    panels: Vec<(PaneId, PaneRect)>,
+    /// User closed the details panel (panes wide enough to show it by default).
+    panel_off: bool,
+    /// User opened the details panel on a pane too narrow to show it by default.
+    panel_peek: bool,
+    /// Usage limit rows for the panel, keyed by the usage snapshot generation.
+    usage_rows: (u64, Vec<usage::Row>),
         }
     }
 
@@ -1186,6 +1204,7 @@ impl Workspace {
             for c in s.chars() {
                 if ui.draft.len() >= MAX_DRAFT {
                     break;
+    Details,
                 }
                 match c {
                     '\r' => {},
@@ -1311,6 +1330,7 @@ impl Workspace {
         };
         if let Some(ui) = self.harness.panes.get_mut(&id) {
             ui.scroll = (ui.scroll as isize + lines).max(0) as usize;
+        self.harness.panels.clear();
         }
         true
     }
@@ -1368,6 +1388,24 @@ mod tests {
             Item::Tool { name: "grep".into(), detail: "foo".into(), state: ToolState::Running },
         ]);
     }
+            right -= 6.0;
+        }
+        // Details panel: shown by default when the pane is wide enough, on request otherwise.
+        let wide = r.width >= text_px(MIN_MAIN_COLS + PANEL_COLS, cw) + 60.0;
+        let show_panel = if wide { !self.harness.panel_off } else { self.harness.panel_peek };
+        self.harness.panes.entry(id).or_default().wide = wide;
+        let dlabel = "\u{25e7} Details".to_string();
+        let dw = text_px(icons::cells(&dlabel), cw) + 14.0;
+        if right - dw > r.x + 80.0 {
+            right -= dw;
+            let br = PaneRect::new(right, r.y + 4.0, dw, bar_h - 9.0);
+            let hov = is_hover(hover, br);
+            let base = if show_panel { mix(surface, pal.accent, 0.18) } else { surface };
+            let fill = if hov { pal.hover_on(base) } else { base };
+            chrome::rounded_rect_r(&mut overlay.rects, br, fill, 1.0, 3);
+            let fg = if show_panel || hov { pal.text_primary } else { pal.text_muted };
+            push(overlay, br.x + 7.0, ty, dlabel, fg, fill);
+            self.harness.hits.push((br, id, Hit::Details));
 
     #[test]
     fn incremental_journal_reads_only_whole_lines() {
@@ -1401,6 +1439,50 @@ mod tests {
         ];
         let l = layout(&items, 40);
         let styles: Vec<Style> = l.iter().map(|l| l.style).collect();
+        // --- Details panel (right). The timeline and composer use what is left.
+        let r = if show_panel {
+            let full = text_px(PANEL_COLS, cw) + 28.0;
+            let pw = if wide { full } else { full.min((r.width * 0.6).round()) };
+            let prect = PaneRect::new(r.x + r.width - pw, r.y + bar_h, pw, (r.height - bar_h).max(1.0));
+            let session_s = session.as_deref();
+            let details = harness_panel::details(id, session_s, session_store::launch_cwd(id), self.project_dir(), &wake);
+            let usnap = usage::snapshot(Some(&wake));
+            if self.harness.usage_rows.0 != usnap.generation || usnap.generation == 0 {
+                self.harness.usage_rows = (usnap.generation, usnap.report.as_deref().map(usage::rows).unwrap_or_default());
+            }
+            let queue = harness_panel::QueueInfo {
+                busy: tp.stopq.busy,
+                queued: tp.stopq.queued,
+                paused: tp.stopq.paused,
+                stopping: tp.stopq.stopping,
+                elapsed: tp.stopq.elapsed.clone(),
+                pending: self.harness.panes.get(&id).and_then(|u| u.pending.as_ref()).map(|(p, _)| p.clone()),
+            };
+            let ui = self.harness.panes.entry(id).or_default();
+            if ui.meter.is_none_or(|(t, _)| t.elapsed() >= METER_EVERY) {
+                if let Some(v) = tp.terminal.try_lock_unfair().map(|t| screen_usage(&t)) {
+                    ui.meter = Some((Instant::now(), v));
+                }
+            }
+            let meter = ui.meter.and_then(|(_, m)| m).map(|(used, budget)| Meter { used, budget, live: true });
+            let now = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            let rows = harness_panel::panel_rows(&harness_panel::PanelInput {
+                has_session: session.is_some(),
+                meter,
+                details: Some(&details),
+                usage: Some(&usnap),
+                usage_rows: &self.harness.usage_rows.1,
+                queue,
+                now,
+            });
+            let ui = self.harness.panes.entry(id).or_default();
+            harness_panel::draw(&rows, prect, &mut ui.panel_scroll, cw, ch, pal, overlay);
+            self.harness.panels.push((id, prect));
+            PaneRect::new(r.x, r.y, (r.width - pw).max(1.0), r.height)
+        } else {
+            r
+        };
+
         assert_eq!(styles, vec![
             Style::User,
             Style::Blank,
@@ -1442,3 +1524,23 @@ mod tests {
         assert_eq!(JcodeView::Harness.next().label(), "Terminal");
     }
 }
+            Some(Hit::Details) => {
+                let wide = self.harness.panes.get(&id).is_some_and(|u| u.wide);
+                if wide {
+                    self.harness.panel_off = !self.harness.panel_off;
+                } else {
+                    self.harness.panel_peek = !self.harness.panel_peek;
+                }
+                harness_panel::refresh_soon(id);
+                self.hover_dirty = true;
+            },
+        if let Some(&(id, _)) = self.harness.panels.iter().find(|(_, r)| r.contains(x, y)) {
+            let px = match delta {
+                MouseScrollDelta::LineDelta(_, dy) => dy * 3.0 * (self.ui_cell.1 + 4.0).max(8.0),
+                MouseScrollDelta::PixelDelta(p) => p.y as f32,
+            };
+            if let Some(ui) = self.harness.panes.get_mut(&id) {
+                ui.panel_scroll = (ui.panel_scroll - px).max(0.0);
+            }
+            return true;
+        }
