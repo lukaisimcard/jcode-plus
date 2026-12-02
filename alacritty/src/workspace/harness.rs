@@ -333,7 +333,8 @@ fn build_items<'a>(msgs: impl IntoIterator<Item = &'a CMsg>) -> Vec<Item> {
     items
 }
 
-/// Parse a session snapshot plus journal text into a timeline (tests, one-shot loads).
+/// Parse a session snapshot plus journal text into a timeline (tests only, the watcher is incremental).
+#[cfg(test)]
 pub fn parse_timeline(json: &str, journal: Option<&str>) -> Timeline {
     let doc = serde_json::from_str::<Doc>(json).unwrap_or_default();
     let mut title = doc.title;
@@ -396,7 +397,7 @@ fn state() -> MutexGuard<'static, State> {
 }
 
 fn sessions_dir() -> PathBuf {
-    home::home_dir().map(|h| h.join(".jcode")).unwrap_or_else(|| PathBuf::from(".jcode")).join("sessions")
+    crate::workspace::jconfig::jcode_home().unwrap_or_else(|| PathBuf::from(".jcode")).join("sessions")
 }
 
 fn valid_id(id: &str) -> bool {
