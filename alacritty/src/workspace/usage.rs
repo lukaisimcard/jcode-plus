@@ -1,11 +1,20 @@
 //! Sidebar USAGE section: subscription limits for every connected account (Claude, OpenAI,
 //! ...) with time until each window resets.
 //!
-//! Data comes from `jcode usage --json` (the same report as jcode's `/usage`), run on a
-//! background thread every few minutes and shared by all windows. The last report is
-//! cached on disk so a new window shows usage immediately. Reset countdowns are computed
-//! from `resets_at` at draw time, so they tick without refetching.
+//! Data comes from `jcode usage --json` (the same report as jcode's `/usage`), refetched
+//! about every 30 seconds by a background ticker and shared by all windows. The ticker runs
+//! independently of drawing, so an idle window still gets fresh numbers: every window that
+//! draws usage subscribes its event proxy, and the ticker wakes subscribers (repaint) when
+//! new data lands and periodically so reset countdowns tick. Windows that stop drawing usage
+//! (sidebar hidden, window closed) drop out after a few cycles, and with no subscribers the
+//! ticker stops fetching.
+//!
+//! A failed fetch never blanks the section: the last good report stays, the error is shown
+//! beside it, and retries back off. A provider that errors in an otherwise good report keeps
+//! its previous limits with the error attached. The last report is cached on disk so a new
+//! window shows usage immediately.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
@@ -14,10 +23,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::event::{EventProxy, EventType};
 
-/// How often to refetch while jcode+ is running.
-const REFRESH: Duration = Duration::from_secs(5 * 60);
-/// Retry sooner after a failed fetch.
-const RETRY: Duration = Duration::from_secs(60);
+/// How often to refetch while a window shows usage.
+const REFRESH: Duration = Duration::from_secs(30);
+/// First retry after a failed fetch; doubles per consecutive failure up to `MAX_RETRY`.
+const RETRY: Duration = Duration::from_secs(30);
+const MAX_RETRY: Duration = Duration::from_secs(5 * 60);
+/// Repaint subscribers at least this often so countdowns stay current while idle.
+const WAKE_INTERVAL: Duration = Duration::from_secs(30);
+/// Ticker granularity.
+const TICK: Duration = Duration::from_secs(2);
+/// Drop subscribers that have not drawn usage for this long.
+const SUBSCRIBER_TTL: Duration = Duration::from_secs(3 * 30 + 10);
 /// Give up on a hung `jcode usage`.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(45);
 
@@ -55,20 +71,173 @@ struct DiskCache {
     report: UsageReport,
 }
 
-#[derive(Default)]
-struct State {
+/// Windows to repaint, keyed so repeated registrations from the same proxy collapse.
+struct Subscribers<W> {
+    map: HashMap<String, (W, Instant)>,
+}
+
+impl<W> Default for Subscribers<W> {
+    fn default() -> Self {
+        Self { map: HashMap::new() }
+    }
+}
+
+impl<W: Clone> Subscribers<W> {
+    fn register(&mut self, key: String, w: &W, now: Instant) {
+        if let Some(entry) = self.map.get_mut(&key) {
+            entry.1 = now;
+        } else if self.map.len() < 64 {
+            self.map.insert(key, (w.clone(), now));
+        }
+    }
+
+    fn prune(&mut self, now: Instant) {
+        self.map.retain(|_, (_, seen)| now.saturating_duration_since(*seen) <= SUBSCRIBER_TTL);
+    }
+
+    fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
+    fn all(&self) -> Vec<W> {
+        self.map.values().map(|(w, _)| w.clone()).collect()
+    }
+}
+
+struct State<W = EventProxy> {
     report: Option<Arc<UsageReport>>,
     fetched_unix: u64,
     error: Option<String>,
     in_flight: bool,
     next_fetch: Option<Instant>,
+    failures: u32,
     generation: u64,
-    waiters: Vec<EventProxy>,
+    subscribers: Subscribers<W>,
+    last_wake: Option<Instant>,
+    ticker_started: bool,
+}
+
+impl<W> Default for State<W> {
+    fn default() -> Self {
+        Self {
+            report: None,
+            fetched_unix: 0,
+            error: None,
+            in_flight: false,
+            next_fetch: None,
+            failures: 0,
+            generation: 0,
+            subscribers: Subscribers::default(),
+            last_wake: None,
+            ticker_started: false,
+        }
+    }
+}
+
+impl<W: Clone> State<W> {
+    /// Claim the next fetch if one is due. Caller runs it and then calls `finish_fetch`.
+    fn claim_fetch(&mut self, now: Instant) -> bool {
+        let due = self.next_fetch.is_none_or(|t| now >= t);
+        if due && !self.in_flight {
+            self.in_flight = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Record a fetch result. Returns the report to persist when it succeeded, plus the
+    /// subscribers to repaint.
+    fn finish_fetch(
+        &mut self,
+        result: Result<UsageReport, String>,
+        now: Instant,
+        now_unix: u64,
+    ) -> (Option<UsageReport>, Vec<W>) {
+        self.in_flight = false;
+        let saved = match result {
+            Ok(report) => {
+                let merged = merge_reports(self.report.as_deref(), report);
+                self.report = Some(Arc::new(merged.clone()));
+                self.fetched_unix = now_unix;
+                self.error = None;
+                self.failures = 0;
+                self.next_fetch = Some(now + REFRESH);
+                Some(merged)
+            },
+            Err(e) => {
+                // Keep the last good report; only surface the error.
+                self.error = Some(e);
+                self.failures = self.failures.saturating_add(1);
+                self.next_fetch = Some(now + retry_delay(self.failures));
+                None
+            },
+        };
+        self.generation += 1;
+        self.last_wake = Some(now);
+        (saved, self.subscribers.all())
+    }
+
+    /// Ticker step: prune stale subscribers and decide whether to fetch and/or repaint.
+    fn tick(&mut self, now: Instant) -> (bool, Vec<W>) {
+        self.subscribers.prune(now);
+        if self.subscribers.is_empty() {
+            return (false, Vec::new());
+        }
+        let fetch = self.claim_fetch(now);
+        let wake_due = self.last_wake.is_none_or(|t| now.saturating_duration_since(t) >= WAKE_INTERVAL);
+        if wake_due {
+            self.last_wake = Some(now);
+            (fetch, self.subscribers.all())
+        } else {
+            (fetch, Vec::new())
+        }
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            report: self.report.clone(),
+            fetched_unix: self.fetched_unix,
+            error: self.error.clone(),
+            loading: self.in_flight && self.report.is_none(),
+            generation: self.generation,
+        }
+    }
+}
+
+/// Backoff after `failures` consecutive failed fetches: 30s, 60s, 120s, ... capped at 5 min.
+fn retry_delay(failures: u32) -> Duration {
+    let shift = failures.saturating_sub(1).min(8);
+    (RETRY * (1u32 << shift)).min(MAX_RETRY)
+}
+
+/// Fold a fresh report over the previous one: a provider that now reports only an error
+/// (rate limited, transient API failure) keeps its last known limits and plan info, with the
+/// error attached, instead of losing its bars until the next good fetch.
+fn merge_reports(prev: Option<&UsageReport>, mut new: UsageReport) -> UsageReport {
+    let Some(prev) = prev else { return new };
+    for p in &mut new.providers {
+        if p.error.is_none() || !p.limits.is_empty() {
+            continue;
+        }
+        if let Some(old) = prev.providers.iter().find(|o| o.provider_name == p.provider_name) {
+            p.limits = old.limits.clone();
+            if p.extra_info.is_empty() {
+                p.extra_info = old.extra_info.clone();
+            }
+        }
+    }
+    new
 }
 
 fn state() -> MutexGuard<'static, State> {
     static STATE: OnceLock<Mutex<State>> = OnceLock::new();
     STATE.get_or_init(|| Mutex::new(load_disk())).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Stable identity for a proxy: its Debug form carries the target window id.
+fn subscriber_key(w: &EventProxy) -> String {
+    format!("{w:?}")
 }
 
 fn now_unix() -> u64 {
@@ -119,66 +288,72 @@ pub struct Snapshot {
     pub generation: u64,
 }
 
-/// Current usage, kicking a background refresh when due. `wake` repaints the caller's window
-/// once fresh data lands. Cheap: no IO on the calling thread.
+/// Current usage. `wake` subscribes the caller's window to repaints from the background
+/// ticker (fresh data, countdown ticks), so it stays live while idle. Kicks a fetch right
+/// away when one is due. Cheap: no IO on the calling thread.
 pub fn snapshot(wake: Option<&EventProxy>) -> Snapshot {
+    let now = Instant::now();
     let mut s = state();
-    let due = s.next_fetch.is_none_or(|t| Instant::now() >= t);
-    if due && !s.in_flight {
-        s.in_flight = true;
-        if let Some(w) = wake {
-            s.waiters.push(w.clone());
-        }
-        let _ = std::thread::Builder::new().name("jcode-plus-usage".into()).spawn(fetch_job);
-    } else if s.in_flight {
-        if let Some(w) = wake {
-            if s.waiters.len() < 32 {
-                s.waiters.push(w.clone());
-            }
-        }
+    if let Some(w) = wake {
+        s.subscribers.register(subscriber_key(w), w, now);
     }
-    Snapshot {
-        report: s.report.clone(),
-        fetched_unix: s.fetched_unix,
-        error: s.error.clone(),
-        loading: s.in_flight && s.report.is_none(),
-        generation: s.generation,
+    if !s.ticker_started {
+        s.ticker_started = std::thread::Builder::new()
+            .name("jcode-plus-usage-ticker".into())
+            .spawn(ticker)
+            .is_ok();
+    }
+    if s.claim_fetch(now) {
+        spawn_fetch(&mut s);
+    }
+    s.snapshot()
+}
+
+/// Refetch now (sidebar refresh click). No-op while a fetch is already running.
+pub fn refresh_now() {
+    let mut s = state();
+    s.next_fetch = None;
+    if s.claim_fetch(Instant::now()) {
+        spawn_fetch(&mut s);
     }
 }
 
-/// Force a refetch on the next `snapshot` call (sidebar refresh click).
-pub fn refresh_now() {
-    let mut s = state();
-    if !s.in_flight {
-        s.next_fetch = None;
+/// Run a claimed fetch on its own thread. Takes the held lock so a spawn failure can release
+/// the claim without re-locking.
+fn spawn_fetch(s: &mut State) {
+    let spawned = std::thread::Builder::new().name("jcode-plus-usage".into()).spawn(fetch_job);
+    if spawned.is_err() {
+        s.in_flight = false;
+        s.next_fetch = Some(Instant::now() + RETRY);
+    }
+}
+
+fn wake_all(waiters: Vec<EventProxy>) {
+    for w in waiters {
+        w.send_event(EventType::Terminal(alacritty_terminal::event::Event::Wakeup));
+    }
+}
+
+/// Background loop independent of drawing: refetches when due and repaints subscribers.
+fn ticker() {
+    loop {
+        std::thread::sleep(TICK);
+        let (fetch, waiters) = state().tick(Instant::now());
+        wake_all(waiters);
+        if fetch {
+            spawn_fetch(&mut state());
+        }
     }
 }
 
 fn fetch_job() {
     let result = run_jcode_usage();
-    let waiters = {
-        let mut s = state();
-        s.in_flight = false;
-        match result {
-            Ok(report) => {
-                let now = now_unix();
-                save_disk(&report, now);
-                s.report = Some(Arc::new(report));
-                s.fetched_unix = now;
-                s.error = None;
-                s.next_fetch = Some(Instant::now() + REFRESH);
-            },
-            Err(e) => {
-                s.error = Some(e);
-                s.next_fetch = Some(Instant::now() + RETRY);
-            },
-        }
-        s.generation += 1;
-        std::mem::take(&mut s.waiters)
-    };
-    for w in waiters {
-        w.send_event(EventType::Terminal(alacritty_terminal::event::Event::Wakeup));
+    let fetched = now_unix();
+    let (saved, waiters) = state().finish_fetch(result, Instant::now(), fetched);
+    if let Some(report) = &saved {
+        save_disk(report, fetched);
     }
+    wake_all(waiters);
 }
 
 fn jcode_binary() -> Option<String> {
@@ -416,6 +591,128 @@ pub fn rows(report: &UsageReport) -> Vec<Row> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn provider(name: &str, pct: Option<f32>, error: Option<&str>) -> ProviderUsage {
+        ProviderUsage {
+            provider_name: name.into(),
+            limits: pct
+                .map(|p| vec![Limit { name: "5-hour window".into(), usage_percent: p, ..Default::default() }])
+                .unwrap_or_default(),
+            extra_info: if pct.is_some() { vec![("Plan".into(), "max".into())] } else { vec![] },
+            error: error.map(Into::into),
+        }
+    }
+
+    fn report(providers: Vec<ProviderUsage>) -> UsageReport {
+        UsageReport { providers }
+    }
+
+    #[test]
+    fn refresh_is_live_and_failures_back_off() {
+        assert_eq!(REFRESH, Duration::from_secs(30));
+        assert_eq!(retry_delay(1), Duration::from_secs(30));
+        assert_eq!(retry_delay(2), Duration::from_secs(60));
+        assert_eq!(retry_delay(3), Duration::from_secs(120));
+        assert_eq!(retry_delay(10), MAX_RETRY);
+        assert_eq!(retry_delay(u32::MAX), MAX_RETRY);
+    }
+
+    #[test]
+    fn fetch_claim_is_exclusive_and_scheduled() {
+        let t0 = Instant::now();
+        let mut s: State<u8> = State::default();
+        assert!(s.claim_fetch(t0), "first fetch is due immediately");
+        assert!(!s.claim_fetch(t0), "no second fetch while one is in flight");
+        let (saved, _) = s.finish_fetch(Ok(report(vec![provider("A", Some(10.0), None)])), t0, 100);
+        assert!(saved.is_some());
+        assert!(!s.claim_fetch(t0 + Duration::from_secs(29)));
+        assert!(s.claim_fetch(t0 + REFRESH), "refetches after ~30s");
+    }
+
+    #[test]
+    fn failed_fetch_keeps_last_good_report() {
+        let t0 = Instant::now();
+        let mut s: State<u8> = State::default();
+        s.claim_fetch(t0);
+        s.finish_fetch(Ok(report(vec![provider("A", Some(42.0), None)])), t0, 100);
+        let gen_ok = s.generation;
+
+        s.claim_fetch(t0 + REFRESH);
+        let (saved, _) = s.finish_fetch(Err("jcode usage timed out".into()), t0 + REFRESH, 200);
+        assert!(saved.is_none(), "errors are not persisted over the cache");
+        let snap = s.snapshot();
+        assert_eq!(snap.report.unwrap().providers[0].limits[0].usage_percent, 42.0);
+        assert_eq!(snap.fetched_unix, 100, "age reflects the last good fetch");
+        assert_eq!(snap.error.as_deref(), Some("jcode usage timed out"));
+        assert!(!snap.loading);
+        assert!(snap.generation > gen_ok, "error bumps generation so the UI repaints");
+
+        // Second failure backs off further; success clears error and failure count.
+        let t1 = t0 + REFRESH;
+        s.claim_fetch(t1 + retry_delay(1));
+        s.finish_fetch(Err("x".into()), t1, 300);
+        assert_eq!(s.failures, 2);
+        assert!(!s.claim_fetch(t1 + Duration::from_secs(59)));
+        assert!(s.claim_fetch(t1 + Duration::from_secs(60)));
+        s.finish_fetch(Ok(report(vec![provider("A", Some(50.0), None)])), t1, 400);
+        assert_eq!(s.failures, 0);
+        assert!(s.error.is_none());
+        assert_eq!(s.fetched_unix, 400);
+    }
+
+    #[test]
+    fn provider_error_keeps_previous_limits() {
+        let prev = report(vec![provider("Claude", Some(70.0), None), provider("OpenAI", Some(5.0), None)]);
+        let new = report(vec![
+            provider("Claude", None, Some("Usage API error (429 Too Many Requests)")),
+            provider("OpenAI", Some(6.0), None),
+            provider("New", None, Some("token expired")),
+        ]);
+        let merged = merge_reports(Some(&prev), new);
+        assert_eq!(merged.providers[0].limits[0].usage_percent, 70.0);
+        assert_eq!(merged.providers[0].extra_info, prev.providers[0].extra_info);
+        assert!(merged.providers[0].error.is_some(), "error still shown");
+        assert_eq!(merged.providers[1].limits[0].usage_percent, 6.0, "fresh data wins");
+        assert!(merged.providers[2].limits.is_empty());
+        let rows = rows(&merged);
+        assert!(rows.contains(&Row::Note("usage API rate limited, retrying".into())));
+        assert!(rows.iter().any(|r| matches!(r, Row::Limit { pct, .. } if *pct == 70.0)));
+    }
+
+    #[test]
+    fn ticker_wakes_idle_subscribers_and_fetches_without_draws() {
+        let t0 = Instant::now();
+        let mut s: State<u8> = State::default();
+        // No subscribers: ticker neither fetches nor wakes.
+        assert_eq!(s.tick(t0), (false, vec![]));
+
+        s.subscribers.register("w1".into(), &1, t0);
+        s.subscribers.register("w1".into(), &1, t0);
+        s.subscribers.register("w2".into(), &2, t0);
+        let (fetch, mut woke) = s.tick(t0);
+        woke.sort();
+        assert!(fetch);
+        assert_eq!(woke, vec![1, 2], "duplicate registrations collapse");
+
+        // Fetch completes: subscribers repainted, next wake is 30s later.
+        let (_, mut woke) = s.finish_fetch(Ok(UsageReport::default()), t0, 1);
+        woke.sort();
+        assert_eq!(woke, vec![1, 2]);
+        assert_eq!(s.tick(t0 + Duration::from_secs(10)), (false, vec![]));
+
+        // Idle (no draws) for 30s: ticker refetches and repaints on its own.
+        s.subscribers.register("w1".into(), &1, t0 + Duration::from_secs(25));
+        let (fetch, woke) = s.tick(t0 + WAKE_INTERVAL);
+        assert!(fetch, "refetch is driven by the ticker, not by draws");
+        assert_eq!(woke.len(), 2);
+        s.finish_fetch(Ok(UsageReport::default()), t0 + WAKE_INTERVAL, 2);
+
+        // w2 stopped drawing usage long ago and is dropped; w1 keeps re-registering.
+        let late = t0 + Duration::from_secs(25) + SUBSCRIBER_TTL;
+        s.subscribers.register("w1".into(), &1, late - Duration::from_secs(1));
+        let (_, woke) = s.tick(late + Duration::from_secs(1));
+        assert_eq!(woke, vec![1]);
+    }
 
     #[test]
     fn groups_identical_limits_and_skips_empty_providers() {
