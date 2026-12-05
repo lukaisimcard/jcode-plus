@@ -1590,6 +1590,7 @@ impl Workspace {
             let panel_meter = self.harness_focused().is_some_and(|id| self.harness_panel_open(id));
             let context = self.ext.meter().filter(|_| !panel_meter).map(|m| (m.label(), m.frac()));
             let update_pill = crate::updater::pill();
+            let (_, active_model) = self.displayed_model();
             let params = status_bar::StatusBarParams {
                 window_width: win_w,
                 window_height: win_h,
@@ -1597,7 +1598,7 @@ impl Workspace {
                 cell_h: ch,
                 project_path: path_s.as_deref(),
                 git_branch: branch.as_deref(),
-                model: self.spawn_defaults.model.as_deref(),
+                model: active_model.as_deref(),
                 just_saved,
                 tab_count: self.tabs.len(),
                 pane_count: self.panes.len(),

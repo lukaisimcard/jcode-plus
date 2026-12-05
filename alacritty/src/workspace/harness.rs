@@ -123,6 +123,7 @@ pub struct Timeline {
     pub items: Vec<Item>,
     pub title: Option<String>,
     pub model: Option<String>,
+    pub provider_key: Option<String>,
     /// Changes whenever `items` does (layout cache key).
     pub rev: u64,
 }
@@ -152,6 +153,8 @@ struct Doc {
     title: Option<String>,
     #[serde(default)]
     model: Option<String>,
+    #[serde(default)]
+    provider_key: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -160,6 +163,8 @@ struct Meta {
     title: Option<String>,
     #[serde(default)]
     model: Option<String>,
+    #[serde(default)]
+    provider_key: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -495,17 +500,19 @@ pub fn parse_timeline(json: &str, journal: Option<&str>) -> Timeline {
     let doc = serde_json::from_str::<Doc>(json).unwrap_or_default();
     let mut title = doc.title;
     let mut model = doc.model;
+    let mut provider_key = doc.provider_key;
     let mut msgs: Vec<CMsg> = doc.messages.into_iter().filter_map(compact).collect();
     for line in journal.unwrap_or("").lines() {
         if let Some((m, meta)) = parse_journal_line(line) {
             if let Some(meta) = meta {
                 title = meta.title.or(title);
                 model = meta.model.or(model);
+                provider_key = meta.provider_key.or(provider_key);
             }
             msgs.extend(m);
         }
     }
-    Timeline { items: build_items(&msgs), title, model, rev: next_rev() }
+    Timeline { items: build_items(&msgs), title, model, provider_key, rev: next_rev() }
 }
 
 fn parse_journal_line(line: &str) -> Option<(Vec<CMsg>, Option<Meta>)> {
@@ -537,6 +544,7 @@ struct Watched {
     journal: Vec<CMsg>,
     title: Option<String>,
     model: Option<String>,
+    provider_key: Option<String>,
     timeline: Option<Arc<Timeline>>,
 }
 
@@ -619,8 +627,8 @@ fn refresh(dir: &Path, id: &str) {
 
     let snap = if json_changed {
         let doc = fs::read_to_string(&json).ok().and_then(|t| serde_json::from_str::<Doc>(&t).ok());
-        Some(doc.map_or((Vec::new(), None, None), |d| {
-            (d.messages.into_iter().filter_map(compact).collect(), d.title, d.model)
+        Some(doc.map_or((Vec::new(), None, None, None), |d| {
+            (d.messages.into_iter().filter_map(compact).collect(), d.title, d.model, d.provider_key)
         }))
     } else {
         None
@@ -631,10 +639,11 @@ fn refresh(dir: &Path, id: &str) {
     let wake = {
         let mut st = state();
         let Some(w) = st.sessions.get_mut(id) else { return };
-        if let Some((msgs, title, model)) = snap {
+        if let Some((msgs, title, model, provider_key)) = snap {
             w.snap = msgs;
             w.title = title.or(w.title.take());
             w.model = model.or(w.model.take());
+            w.provider_key = provider_key.or(w.provider_key.take());
             w.json_stamp = stamp;
         }
         if journal_reset {
@@ -646,17 +655,21 @@ fn refresh(dir: &Path, id: &str) {
             if m.title.is_some() {
                 w.title = m.title;
             }
+            if m.provider_key.is_some() {
+                w.provider_key = m.provider_key;
+            }
             if m.model.is_some() {
                 w.model = m.model;
             }
         }
         let items = build_items(w.snap.iter().chain(w.journal.iter()));
-        let changed = w.timeline.as_ref().is_none_or(|t| t.items != items || t.title != w.title || t.model != w.model);
+        let changed = w.timeline.as_ref().is_none_or(|t| t.items != items || t.title != w.title || t.model != w.model || t.provider_key != w.provider_key);
         if changed {
             w.timeline = Some(Arc::new(Timeline {
                 items,
                 title: w.title.clone(),
                 model: w.model.clone(),
+                provider_key: w.provider_key.clone(),
                 rev: next_rev(),
             }));
         }
@@ -2049,6 +2062,42 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn session_model_and_provider_follow_journal_switches() {
+        let snapshot = r#"{"model":"claude-opus-5-5","provider_key":"claude-oauth"}"#;
+        let initial = super::parse_timeline(snapshot, None);
+        assert_eq!(initial.model.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(initial.provider_key.as_deref(), Some("claude-oauth"));
+        let switched = super::parse_timeline(snapshot, Some(
+            r#"{"meta":{"model":"gpt-6.1","provider_key":"openai-oauth"}}"#,
+        ));
+        assert_eq!(switched.model.as_deref(), Some("gpt-6.1"));
+        assert_eq!(switched.provider_key.as_deref(), Some("openai-oauth"));
+        let title_only = super::parse_timeline(snapshot, Some(r#"{"meta":{"title":"renamed"}}"#));
+        assert_eq!(title_only.model, initial.model);
+        assert_eq!(title_only.provider_key, initial.provider_key);
+    }
+
+    #[test]
+    fn watcher_publishes_model_changes_without_new_messages() {
+        let id = format!("model_sync_test_{}_{}", std::process::id(), super::next_rev());
+        let dir = std::env::temp_dir().join(&id);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{id}.json"));
+        super::state().sessions.insert(id.clone(), super::Watched::default());
+        std::fs::write(&path, r#"{"model":"claude-opus-5-5","provider_key":"claude-oauth"}"#).unwrap();
+        super::refresh(&dir, &id);
+        let before = super::state().sessions[&id].timeline.clone().unwrap();
+        std::fs::write(&path, r#"{"model":"gpt-6.1","provider_key":"openai-oauth"}"#).unwrap();
+        super::refresh(&dir, &id);
+        let after = super::state().sessions[&id].timeline.clone().unwrap();
+        assert_eq!(after.model.as_deref(), Some("gpt-6.1"));
+        assert_eq!(after.provider_key.as_deref(), Some("openai-oauth"));
+        assert_ne!(before.rev, after.rev);
+        super::state().sessions.remove(&id);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     use super::*;
 
     const SESSION: &str = r#"{

@@ -2569,6 +2569,10 @@ impl EventProxy {
         *self.window_id.write() = window_id;
     }
 
+    pub(crate) fn window_id(&self) -> WindowId {
+        *self.window_id.read()
+    }
+
     /// Send an event to the event loop.
     pub fn send_event(&self, event: EventType) {
         let id = *self.window_id.read();

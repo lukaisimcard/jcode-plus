@@ -235,9 +235,9 @@ fn state() -> MutexGuard<'static, State> {
     STATE.get_or_init(|| Mutex::new(load_disk())).lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Stable identity for a proxy: its Debug form carries the target window id.
+/// All panes in a window share one repaint subscription.
 fn subscriber_key(w: &EventProxy) -> String {
-    format!("{w:?}")
+    format!("{:?}", w.window_id())
 }
 
 fn now_unix() -> u64 {

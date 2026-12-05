@@ -450,6 +450,24 @@ pub fn spawn_defaults_from_profile() -> SpawnOptions {
 
 /// Workspace glue: keeps the hooks in `workspace/mod.rs` to one-liners.
 impl Workspace {
+    /// The session, not the last spawn preference, owns the visible model.
+    pub(super) fn displayed_model(&self) -> (Option<String>, Option<String>) {
+        let id = self.active_pane_id();
+        if let Some(PaneKind::Terminal(tp)) = self.panes.get(&id).map(|p| &p.kind) {
+            if let Some(session) = super::session_store::pane_session(id) {
+                if let Some(live) = super::harness::timeline(&session, Some(&tp.event_proxy)) {
+                    let provider = live.provider_key.as_deref().map(|p| {
+                        p.strip_suffix("-oauth").unwrap_or(p).to_string()
+                    });
+                    return (provider, live.model.clone());
+                }
+                // Do not present another pane's saved model while this session loads.
+                return (None, None);
+            }
+        }
+        (self.spawn_defaults.provider.clone(), self.spawn_defaults.model.clone())
+    }
+
     fn wake_proxy(&self) -> Option<EventProxy> {
         self.panes.values().find_map(|p| match &p.kind {
             PaneKind::Terminal(tp) => Some(tp.event_proxy.clone()),
@@ -459,9 +477,10 @@ impl Workspace {
 
     /// Reserve the top-bar slot before `tab_bar.build`.
     pub fn reserve_model_pill(&mut self, cw: f32) {
+        let (provider, model) = self.displayed_model();
         let w = self.model_picker.desired_width(
-            self.spawn_defaults.provider.as_deref(),
-            self.spawn_defaults.model.as_deref(),
+            provider.as_deref(),
+            model.as_deref(),
             cw,
         );
         self.tab_bar.reserve_right_slot(w);
@@ -481,11 +500,12 @@ impl Workspace {
             return;
         };
         let text_y = (slot.y + (slot.height - ch) * 0.5).round();
+        let (provider, model) = self.displayed_model();
         self.model_picker.build(
             slot,
             text_y,
-            self.spawn_defaults.provider.as_deref(),
-            self.spawn_defaults.model.as_deref(),
+            provider.as_deref(),
+            model.as_deref(),
             cw,
             ch,
             pal,
@@ -520,15 +540,14 @@ impl Workspace {
     pub fn toggle_model_picker(&mut self) {
         self.model_picker.shortcut_down = Some("m");
         let wake = self.wake_proxy();
-        let provider = self.spawn_defaults.provider.clone();
-        let model = self.spawn_defaults.model.clone();
+        let (provider, model) = self.displayed_model();
         self.model_picker.toggle(provider.as_deref(), model.as_deref(), wake);
     }
 
     /// Open or close the effort dropdown (keyboard shortcut).
     pub fn toggle_effort_picker(&mut self) {
         self.model_picker.shortcut_down = Some("e");
-        let provider = self.spawn_defaults.provider.clone();
+        let (provider, _) = self.displayed_model();
         self.model_picker.toggle_effort(provider.as_deref());
     }
 
@@ -554,7 +573,7 @@ impl Workspace {
 
     /// Mouse press hook. Returns true when the picker consumed the click.
     pub fn model_picker_click(&mut self, px: f32, py: f32) -> bool {
-        let provider = self.spawn_defaults.provider.clone();
+        let (provider, model) = self.displayed_model();
         let (consumed, level) = self.model_picker.handle_effort_click(px, py, provider.as_deref());
         if let Some(level) = level {
             self.apply_effort_choice(&level);
@@ -563,7 +582,6 @@ impl Workspace {
             return true;
         }
         let wake = self.wake_proxy();
-        let model = self.spawn_defaults.model.clone();
         let (consumed, choice) =
             self.model_picker.handle_click(px, py, provider.as_deref(), model.as_deref(), wake);
         if let Some(choice) = choice {
